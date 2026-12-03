@@ -547,6 +547,30 @@ onBeforeUnmount(() => {
   object-fit: cover;
   object-position: 50% 50%;
 }
+/* A screen taller than it is wide (a phone held upright). Filling its
+   height with a 16:9 film zoomed it about four times, and most of every
+   scene — the papers, the book, the hand — fell off the sides (Angel,
+   2026-12-03). Upright, the film is shown nearly whole instead: its width
+   with a little to spare, in the band between the title and the text
+   panels. The film's own ground is black, as the page is, so the space
+   above and below is the same night; its top and bottom edges are faded
+   into it, so no edge ever shows where a table or a glow reaches it. */
+@media (max-aspect-ratio: 4/5) {
+  .film,
+  .poster {
+    --zoom: 1.3;
+    /* Where the middle of the picture sits, down the screen. */
+    --band-at: 38%;
+    inset: auto;
+    left: 50%;
+    top: var(--band-at);
+    width: calc(100vw * var(--zoom));
+    height: calc(100vw * var(--zoom) * 9 / 16);
+    translate: -50% -50%;
+    object-fit: cover;
+    mask-image: linear-gradient(to bottom, transparent, #000 16%, #000 84%, transparent);
+  }
+}
 
 .veil {
   position: fixed;
