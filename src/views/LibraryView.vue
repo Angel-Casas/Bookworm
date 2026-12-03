@@ -1005,9 +1005,9 @@ async function onConfirmRestore(): Promise<void> {
  * breakpoint is the promise actually being made — four on a phone, six on a
  * desk — and the covers take whatever width that leaves.
  *
- * The two views differ in the WRITING, not the size: covers alone pack tighter
- * than covers with a title, an author and a bar under them, so the view with
- * the words gets fewer to the row and more room between them.
+ * The two views differ in the writing AND the size: the view with the words
+ * shows a title, an author and a bar under each cover; the big-cover view
+ * shows covers alone, and larger, fewer to the row.
  */
 .shelf.compact {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1019,21 +1019,26 @@ async function onConfirmRestore(): Promise<void> {
     gap: 1.8rem 1.5rem;
   }
 }
-/* Gallery mode: nothing but covers, so they sit closer together. */
+/* Big covers: nothing but the covers, and BIGGER than in the view with the
+   words — the point of it is finding a book by its cover at a glance, as in
+   any library app (Angel, 2026-12-03). It used to pack more to a row than
+   the other view, so its covers were the smaller ones: 81px wide on a
+   phone against 172. Now two to a row on a phone, three on a tablet, four
+   on a desk. */
 .shelf.big {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.9rem 0.7rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.1rem 0.9rem;
 }
 @media (min-width: 560px) {
   .shelf.big {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 1.1rem 0.9rem;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.6rem 1.4rem;
   }
 }
 @media (min-width: 900px) {
   .shelf.big {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 1.2rem 1.1rem;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.9rem 1.8rem;
   }
 }
 /* On a topic shelf the heading already makes the gap above. */
