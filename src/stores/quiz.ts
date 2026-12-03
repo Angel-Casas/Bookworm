@@ -86,6 +86,8 @@ export const useQuizStore = defineStore('quiz', () => {
   /** The history record of this round (from its first question), for
    *  bringing it up to date and for keeping it. */
   const historyId = ref<string | null>(null)
+  /** The model the last quiz was asked of — for offering a different one. */
+  const writtenWith = ref('')
   let startedAt = 0
 
   const current = computed(() => questions.value[index.value] ?? null)
@@ -210,11 +212,16 @@ export const useQuizStore = defineStore('quiz', () => {
         reply,
       )
       const list = parseQuiz(stripThinking(reply), chosen.count)
+      writtenWith.value = modelId
       if (list) {
+        settings.noteStructured(modelId, true)
         original = list
         begin(list)
       } else {
         unwritten.value = whyUnreadable(reply, lastFinish)
+        // Only a reply in the wrong form counts against the model
+        // (lib/modelRecord): cut off or empty is the request's trouble.
+        if (unwritten.value === 'format') settings.noteStructured(modelId, false)
         unwrittenReply.value = reply.slice(0, 20000)
         phase.value = 'unwritten'
       }
@@ -423,6 +430,7 @@ export const useQuizStore = defineStore('quiz', () => {
     unwritten,
     unwrittenReply,
     historyId,
+    writtenWith,
     questions,
     answers,
     index,

@@ -614,7 +614,10 @@ const quizEstimateLabel = computed(() =>
 )
 
 /** Write the quiz: the book text goes out with this request and no other. */
-async function startQuiz(): Promise<void> {
+/** The model a quiz or deck would be asked of: the book's, or the app's. */
+const structuredModel = computed(() => (props.book.modelId ?? settings.modelId).trim())
+
+async function startQuiz(modelOverride?: string): Promise<void> {
   const setup = quizDraft.value
   quizOpen.value = false
   applyQuizScope()
@@ -633,7 +636,7 @@ async function startQuiz(): Promise<void> {
     { title: props.book.title, author: props.book.author },
     setup,
     references,
-    props.book.modelId ?? null,
+    modelOverride ?? props.book.modelId ?? null,
     props.placeLabel ?? null,
   )
 }
@@ -669,7 +672,7 @@ const cardsEstimateLabel = computed(() =>
   formatEstimate(cardsEstimate.value, language.code, t('chat.tokens')),
 )
 /** Write the deck: the book text goes out with this request and no other. */
-async function writeCards(): Promise<void> {
+async function writeCards(modelOverride?: string): Promise<void> {
   const setup = cardsDraft.value
   contextChoice.value = setup.scope
   if (!configured.value) {
@@ -688,7 +691,7 @@ async function writeCards(): Promise<void> {
     { title: props.book.title, author: props.book.author },
     setup,
     references,
-    props.book.modelId ?? null,
+    modelOverride ?? props.book.modelId ?? null,
     props.placeLabel ?? null,
   )
 }
@@ -863,6 +866,7 @@ defineExpose({ openPanel, returnRecap, awayFor, recapPrice, askRecap })
             :busy="chat.sending || quiz.phase === 'writing'"
             :book-id="book.id"
             :history="quizHistory.recordsFor(book.id)"
+            :model="structuredModel"
             @update:setup="onQuizUpdate"
             @close="quizOpen = false"
             @start="startQuiz"
@@ -881,6 +885,7 @@ defineExpose({ openPanel, returnRecap, awayFor, recapPrice, askRecap })
             :estimate-over="cardsEstimate.overBudget"
             :busy="chat.sending || cards.phase === 'writing'"
             :book-id="book.id"
+            :model="structuredModel"
             @update:setup="onCardsUpdate"
             @close="cardsOpen = false"
             @write="writeCards"

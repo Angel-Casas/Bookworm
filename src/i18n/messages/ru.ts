@@ -680,6 +680,12 @@ const ru: Catalogue = {
   'quiz.unwritten':
     'Эта модель не составила викторину в виде, который Bookworm умеет показывать. Но она может задать вопросы в чате.',
   'quiz.askInChat': 'Спросить в чате',
+  'structured.tryWith': 'Попробовать с {model}',
+  'structured.otherModel': 'Другая модель',
+  'structured.failedBefore':
+    'В прошлый раз {model} не смогла ответить в виде, который Bookworm может использовать.',
+  'structured.useInstead': 'В этот раз — {model}',
+  'structured.usingInstead': 'В этот раз: {model}',
   'quiz.closeQuiz': 'Закрыть',
   'quiz.progress': 'Вопрос {n} из {total}',
   'quiz.scoreSoFar': 'Верно: {points}',

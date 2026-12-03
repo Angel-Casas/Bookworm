@@ -672,6 +672,12 @@ const es: Catalogue = {
   'quiz.unwritten':
     'Este modelo no escribió el cuestionario en un formato que Bookworm pueda usar. Aun así puede preguntarte en el chat.',
   'quiz.askInChat': 'Pregúntame en el chat',
+  'structured.tryWith': 'Probar con {model}',
+  'structured.otherModel': 'Otro modelo',
+  'structured.failedBefore':
+    'La última vez, {model} no pudo escribirlo en un formato que Bookworm pueda usar.',
+  'structured.useInstead': 'Usar {model} esta vez',
+  'structured.usingInstead': 'Esta vez con {model}',
   'quiz.closeQuiz': 'Cerrar',
   'quiz.progress': 'Pregunta {n} de {total}',
   'quiz.scoreSoFar': '{points} bien',

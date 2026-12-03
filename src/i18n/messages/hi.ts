@@ -660,6 +660,12 @@ const hi: Catalogue = {
   'quiz.unwritten':
     'इस मॉडल ने क्विज़ ऐसे रूप में नहीं लिखा जिसे Bookworm चला सके। फिर भी यह चैट में आपसे सवाल पूछ सकता है।',
   'quiz.askInChat': 'चैट में क्विज़ लो',
+  'structured.tryWith': '{model} से आज़माएँ',
+  'structured.otherModel': 'दूसरा मॉडल',
+  'structured.failedBefore':
+    'पिछली बार {model} इसे ऐसे रूप में नहीं लिख पाया जिसे Bookworm इस्तेमाल कर सके।',
+  'structured.useInstead': 'इस बार {model} इस्तेमाल करें',
+  'structured.usingInstead': 'इस बार {model} से',
   'quiz.closeQuiz': 'बंद करें',
   'quiz.progress': 'सवाल {n} / {total}',
   'quiz.scoreSoFar': '{points} सही',

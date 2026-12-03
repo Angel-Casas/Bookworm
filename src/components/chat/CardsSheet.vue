@@ -24,6 +24,8 @@ import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useI18n, type MessageKey } from '@/i18n'
 import AssistantTrouble from '@/components/chat/AssistantTrouble.vue'
 import WaitLine from '@/components/ui/WaitLine.vue'
+import ModelRetry from '@/components/chat/ModelRetry.vue'
+import { useSettingsStore } from '@/stores/settings'
 import IconClose from '@/components/icons/IconClose.vue'
 
 const { t } = useI18n()
@@ -34,17 +36,32 @@ const props = defineProps<{
   estimateOver: boolean
   busy?: boolean
   bookId: string
+  /** The model the deck would be asked of: the book's, or the app's. */
+  model: string
 }>()
 
 const emit = defineEmits<{
   'update:setup': [setup: CardsSetup]
   close: []
-  write: []
+  /** With a model for this deck only, in place of the book's. */
+  write: [model?: string]
   review: []
 }>()
 
 const cards = useCardsStore()
 void cards.load()
+
+/*
+ * The model this would be asked of failed last time (lib/modelRecord): said
+ * before anything is spent, with one tap to use the suggested one instead —
+ * for this time only; the book keeps its own model.
+ */
+const settings = useSettingsStore()
+const failedBefore = computed(() => settings.structuredFailed(props.model))
+const suggestion = computed(() =>
+  failedBefore.value ? settings.structuredSuggestion(props.model) : null,
+)
+const useInstead = ref(false)
 
 const deck = computed(() => cards.cardsFor(props.bookId))
 const due = computed(() => cards.dueFor(props.bookId).length)
@@ -105,10 +122,10 @@ function change(patch: Partial<CardsSetup>): void {
 function flipFocus(id: QuizFocus): void {
   change({ focus: toggleFocus(props.setup.focus, id) })
 }
-function write(): void {
+function write(model?: string): void {
   if (props.busy || writing.value) return
   justKept.value = null
-  emit('write')
+  emit('write', model ?? (useInstead.value ? (suggestion.value ?? undefined) : undefined))
 }
 
 const sheetRef = ref<HTMLElement | null>(null)
@@ -227,11 +244,24 @@ function onKeydown(event: KeyboardEvent): void {
     <!-- ————— came back unreadable ————— -->
     <div v-else-if="unwritten" class="body stack" data-testid="cards-unwritten">
       <p class="status first">{{ t('cards.unwritten') }}</p>
+      <!-- In the wrong form: another model first (ModelRetry). -->
+      <ModelRetry
+        v-if="cards.unwritten === 'format' && cards.writtenWith"
+        :failed="cards.writtenWith"
+        testid="cards-retry"
+        @retry="(model) => write(model)"
+      />
       <div class="row">
         <button type="button" class="ghost" @click="cards.discard()">
           {{ t('cards.cancel') }}
         </button>
-        <button type="button" class="start" data-testid="cards-retry" @click="write">
+        <button
+          v-if="cards.unwritten !== 'format' || !cards.writtenWith"
+          type="button"
+          class="start"
+          data-testid="cards-retry"
+          @click="write()"
+        >
           {{ t('cards.tryAgain') }}
         </button>
       </div>
@@ -370,6 +400,23 @@ function onKeydown(event: KeyboardEvent): void {
           <pre data-testid="cards-request">{{ request }}</pre>
         </details>
       </div>
+      <p v-if="failedBefore" class="model-warn" data-testid="cards-model-warn">
+        {{ t('structured.failedBefore', { model: settings.modelName(model) }) }}
+        <button
+          v-if="suggestion"
+          type="button"
+          class="linky"
+          :aria-pressed="useInstead"
+          data-testid="cards-use-instead"
+          @click="useInstead = !useInstead"
+        >
+          {{
+            useInstead
+              ? t('structured.usingInstead', { model: settings.modelName(suggestion) })
+              : t('structured.useInstead', { model: settings.modelName(suggestion) })
+          }}
+        </button>
+      </p>
       <footer class="foot">
         <span class="summary"></span>
         <span class="estimate" :class="{ over: estimateOver }" data-testid="cards-estimate">
@@ -381,7 +428,7 @@ function onKeydown(event: KeyboardEvent): void {
           class="start"
           :disabled="busy"
           data-testid="cards-write"
-          @click="write"
+          @click="write()"
         >
           {{ t('cards.write') }}
         </button>
@@ -687,5 +734,26 @@ function onKeydown(event: KeyboardEvent): void {
 .start:hover:not(:disabled) {
   color: var(--gold-ink);
   background: var(--gold-mid);
+}
+.model-warn {
+  flex-basis: 100%;
+  margin: 0 0 0.2rem;
+  color: var(--gold-mid);
+  font-size: 0.82rem;
+}
+.model-warn .linky {
+  margin-inline-start: 0.4rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--gold);
+  text-decoration: underline;
+  text-transform: none;
+  letter-spacing: normal;
+  font-family: inherit;
+  font-size: inherit;
+}
+.model-warn .linky[aria-pressed='true'] {
+  text-decoration: none;
 }
 </style>

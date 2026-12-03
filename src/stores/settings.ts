@@ -10,9 +10,17 @@ import { DEFAULT_SPINE_MODEL, isSpineModel } from '@/lib/spineArt'
 import { DEFAULT_MESSAGE_CAP_USD, normalizeMessageCap } from '@/lib/spendCap'
 import { DEFAULT_EXPLAIN_STYLE, normalizeExplainStyle, type ExplainStyle } from '@/lib/prompt'
 import { DEFAULT_MODEL_ID } from '@/config'
+import {
+  failedLastTime,
+  modelToSuggest,
+  noteOutcome,
+  readModelRecord,
+  type ModelRecord,
+} from '@/lib/modelRecord'
 import { looksLikeThinking } from '@/lib/thinking'
 
 const THINKING_KEY = 'bookworm.thinkingModels.v1'
+const MODEL_RECORD_KEY = 'bookworm.modelRecord.v1'
 
 function readThinkingSeen(): string[] {
   try {
@@ -158,6 +166,38 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
+  /* ————— which models manage a quiz or a deck (lib/modelRecord) ————— */
+  const modelRecord = ref<ModelRecord>(
+    (() => {
+      try {
+        return readModelRecord(JSON.parse(localStorage.getItem(MODEL_RECORD_KEY) ?? 'null'))
+      } catch {
+        return {}
+      }
+    })(),
+  )
+  /** A quiz or deck came back usable (or in a form it could not be used in). */
+  function noteStructured(id: string, ok: boolean): void {
+    modelRecord.value = noteOutcome(modelRecord.value, id, ok, Date.now())
+    try {
+      localStorage.setItem(MODEL_RECORD_KEY, JSON.stringify(modelRecord.value))
+    } catch {
+      /* remembered for the visit */
+    }
+  }
+  /** This model's last quiz or deck could not be used. */
+  function structuredFailed(id: string): boolean {
+    return failedLastTime(modelRecord.value, id)
+  }
+  /** The model to offer in place of `current` for a quiz or a deck, if any. */
+  function structuredSuggestion(current: string): string | null {
+    return modelToSuggest(modelRecord.value, current, DEFAULT_MODEL_ID)
+  }
+  /** A model's name as the list gives it, else its id. */
+  function modelName(id: string): string {
+    return modelById(id)?.name ?? id
+  }
+
   function isFavorite(id: string): boolean {
     return favoriteModelIds.value.includes(id)
   }
@@ -186,6 +226,11 @@ export const useSettingsStore = defineStore('settings', () => {
     toggleFavorite,
     isThinking,
     noteThinking,
+    modelRecord,
+    noteStructured,
+    structuredFailed,
+    structuredSuggestion,
+    modelName,
   }
 })
 

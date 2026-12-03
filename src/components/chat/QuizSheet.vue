@@ -35,6 +35,7 @@ import QuizHistory from '@/components/chat/QuizHistory.vue'
 import type { QuizRecord } from '@/lib/quizHistory'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useI18n, type MessageKey } from '@/i18n'
+import { useSettingsStore } from '@/stores/settings'
 
 const { t } = useI18n()
 
@@ -47,12 +48,15 @@ const props = defineProps<{
   bookId: string
   /** The quizzes finished on this book, newest first. */
   history: readonly QuizRecord[]
+  /** The model the quiz would be asked of: the book's, or the app's. */
+  model: string
 }>()
 
 const emit = defineEmits<{
   'update:setup': [setup: QuizSetup]
   close: []
-  start: []
+  /** With a model for this quiz only, in place of the book's. */
+  start: [model?: string]
   replay: [record: QuizRecord]
   resume: [record: QuizRecord]
   keep: [record: QuizRecord]
@@ -82,6 +86,18 @@ watch(
   },
 )
 onBeforeUnmount(() => window.clearTimeout(callTimer))
+
+/*
+ * The model this would be asked of failed last time (lib/modelRecord): said
+ * before anything is spent, with one tap to use the suggested one instead —
+ * for this time only; the book keeps its own model.
+ */
+const settings = useSettingsStore()
+const failedBefore = computed(() => settings.structuredFailed(props.model))
+const suggestion = computed(() =>
+  failedBefore.value ? settings.structuredSuggestion(props.model) : null,
+)
+const useInstead = ref(false)
 
 const firstRef = ref<HTMLButtonElement | null>(null)
 /** While the quiz is being set up, Tab stays in the sheet. */
@@ -130,7 +146,7 @@ function flipFocus(id: QuizFocus): void {
 
 function start(): void {
   if (props.busy || view.value !== 'new') return
-  emit('start')
+  emit('start', useInstead.value ? (suggestion.value ?? undefined) : undefined)
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -393,6 +409,24 @@ function onKeydown(event: KeyboardEvent): void {
     </div>
 
     <footer v-if="view === 'new'" class="quiz-foot">
+      <p v-if="failedBefore" class="model-warn" data-testid="quiz-model-warn">
+        {{ t('structured.failedBefore', { model: settings.modelName(model) }) }}
+        <button
+          v-if="suggestion"
+          type="button"
+          class="linky"
+          :aria-pressed="useInstead"
+          data-testid="quiz-use-instead"
+          @click="useInstead = !useInstead"
+        >
+          {{
+            useInstead
+              ? t('structured.usingInstead', { model: settings.modelName(suggestion) })
+              : t('structured.useInstead', { model: settings.modelName(suggestion) })
+          }}
+        </button>
+      </p>
+
       <span class="summary" data-testid="quiz-summary">{{ summary }}</span>
       <span
         class="estimate"
@@ -753,5 +787,29 @@ function onKeydown(event: KeyboardEvent): void {
   font-family: var(--font-serif);
   font-style: italic;
   color: var(--text-dim);
+}
+.model-warn {
+  flex-basis: 100%;
+  margin: 0 0 0.2rem;
+  color: var(--gold-mid);
+  font-size: 0.82rem;
+}
+.model-warn .linky {
+  margin-inline-start: 0.4rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--gold);
+  text-decoration: underline;
+  text-transform: none;
+  letter-spacing: normal;
+  font-family: inherit;
+  font-size: inherit;
+}
+.model-warn .linky[aria-pressed='true'] {
+  text-decoration: none;
+}
+.quiz-foot {
+  flex-wrap: wrap;
 }
 </style>

@@ -677,6 +677,12 @@ const de: Catalogue = {
   'quiz.unwritten':
     'Dieses Modell hat das Quiz nicht in einer Form geschrieben, die Bookworm abspielen kann. Im Chat kann es Sie trotzdem abfragen.',
   'quiz.askInChat': 'Im Chat abfragen',
+  'structured.tryWith': 'Mit {model} versuchen',
+  'structured.otherModel': 'Anderes Modell',
+  'structured.failedBefore':
+    '{model} konnte das letzte Mal nicht in einer Form antworten, die Bookworm verwenden kann.',
+  'structured.useInstead': 'Diesmal {model} nehmen',
+  'structured.usingInstead': 'Diesmal mit {model}',
   'quiz.closeQuiz': 'Schließen',
   'quiz.progress': 'Frage {n} von {total}',
   'quiz.scoreSoFar': '{points} richtig',

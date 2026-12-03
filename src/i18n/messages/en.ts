@@ -736,6 +736,11 @@ const en = {
   'quiz.unwritten':
     'This model did not write the quiz in a form Bookworm can play. It can still quiz you in the chat.',
   'quiz.askInChat': 'Quiz me in the chat',
+  'structured.tryWith': 'Try with {model}',
+  'structured.otherModel': 'Another model',
+  'structured.failedBefore': '{model} couldn’t write this in a form Bookworm can use last time.',
+  'structured.useInstead': 'Use {model} this time',
+  'structured.usingInstead': 'Using {model} this time',
   'quiz.closeQuiz': 'Close',
   'quiz.progress': 'Question {n} of {total}',
   'quiz.scoreSoFar': '{points} right',

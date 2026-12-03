@@ -55,6 +55,8 @@ export const useCardsStore = defineStore('cards', () => {
   const unwritten = ref<UnreadableReason>('format')
   /** The book the deck being written is for, and where the reader was. */
   const draftBook = ref<string | null>(null)
+  /** The model the last deck was asked of — for offering a different one. */
+  const writtenWith = ref('')
   let draftPlace: string | null = null
   /** Reference label → where it is in the book, for each card's passage. */
   let sources: Record<string, string> = {}
@@ -176,11 +178,15 @@ export const useCardsStore = defineStore('cards', () => {
         reply,
       )
       const list = parseCards(stripThinking(reply), setup.count)
+      writtenWith.value = modelId
       if (list) {
+        settings.noteStructured(modelId, true)
         drafts.value = list
         phase.value = 'drafted'
       } else {
         unwritten.value = whyUnreadable(reply, finishReason)
+        // Only a reply in the wrong form counts against the model (lib/modelRecord).
+        if (unwritten.value === 'format') settings.noteStructured(modelId, false)
         phase.value = 'unwritten'
       }
     } catch (cause) {
@@ -272,6 +278,7 @@ export const useCardsStore = defineStore('cards', () => {
     failure,
     unwritten,
     draftBook,
+    writtenWith,
     load,
     cardsFor,
     dueFor,

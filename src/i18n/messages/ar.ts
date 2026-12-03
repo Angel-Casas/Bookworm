@@ -673,6 +673,12 @@ const ar: Catalogue = {
   'quiz.unwritten':
     'لم يكتب هذا النموذج الاختبار بصيغة يستطيع Bookworm تشغيلها. لكنه يستطيع أن يختبرك في المحادثة.',
   'quiz.askInChat': 'اختبرني في المحادثة',
+  'structured.tryWith': 'جرّب مع {model}',
+  'structured.otherModel': 'نموذج آخر',
+  'structured.failedBefore':
+    'في المرة السابقة لم يكتب {model} الرد بصيغة يستطيع Bookworm استخدامها.',
+  'structured.useInstead': 'استخدم {model} هذه المرة',
+  'structured.usingInstead': 'هذه المرة مع {model}',
   'quiz.closeQuiz': 'إغلاق',
   'quiz.progress': 'السؤال {n} من {total}',
   'quiz.scoreSoFar': 'صحيح: {points}',

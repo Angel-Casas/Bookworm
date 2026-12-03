@@ -28,13 +28,14 @@ import { useLanguageStore } from '@/stores/language'
 import type { KeptQuiz, Verdict } from '@/lib/quizPlay'
 import AssistantTrouble from '@/components/chat/AssistantTrouble.vue'
 import WaitLine from '@/components/ui/WaitLine.vue'
+import ModelRetry from '@/components/chat/ModelRetry.vue'
 
 const emit = defineEmits<{
   jump: [position: string, quote?: string | null]
   keep: [text: string, quiz: KeptQuiz | null]
   again: []
   inChat: []
-  retryWriting: []
+  retryWriting: [model?: string]
 }>()
 
 const quiz = useQuizStore()
@@ -252,8 +253,18 @@ function keep(): void {
                 : t('quiz.unwritten')
           }}
         </p>
+        <!-- In the wrong form: the same model would most likely answer the
+             same way, so another is offered first (ModelRetry). Cut off or
+             empty: the same model again, with room, is the right retry. -->
+        <ModelRetry
+          v-if="quiz.unwritten === 'format' && quiz.writtenWith"
+          :failed="quiz.writtenWith"
+          testid="quiz-try-again"
+          @retry="(model) => emit('retryWriting', model)"
+        />
         <div class="row">
           <button
+            v-if="quiz.unwritten !== 'format' || !quiz.writtenWith"
             type="button"
             class="start"
             data-testid="quiz-try-again"

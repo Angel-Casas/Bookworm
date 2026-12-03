@@ -680,6 +680,12 @@ const fr: Catalogue = {
   'quiz.unwritten':
     'Ce modèle n’a pas rédigé le quiz sous une forme que Bookworm peut jouer. Il peut quand même vous interroger dans la conversation.',
   'quiz.askInChat': 'M’interroger dans la conversation',
+  'structured.tryWith': 'Essayer avec {model}',
+  'structured.otherModel': 'Un autre modèle',
+  'structured.failedBefore':
+    'La dernière fois, {model} n’a pas su l’écrire sous une forme utilisable par Bookworm.',
+  'structured.useInstead': 'Utiliser {model} cette fois',
+  'structured.usingInstead': 'Cette fois avec {model}',
   'quiz.closeQuiz': 'Fermer',
   'quiz.progress': 'Question {n} sur {total}',
   'quiz.scoreSoFar': '{points} juste(s)',

@@ -648,6 +648,11 @@ const ja: Catalogue = {
   'quiz.unwritten':
     'このモデルは Bookworm で遊べる形式でクイズを書きませんでした。チャットでなら出題できます。',
   'quiz.askInChat': 'チャットで出題してもらう',
+  'structured.tryWith': '{model} で試す',
+  'structured.otherModel': '別のモデル',
+  'structured.failedBefore': '前回、{model} は Bookworm が使える形で書けませんでした。',
+  'structured.useInstead': '今回は {model} を使う',
+  'structured.usingInstead': '今回は {model} で',
   'quiz.closeQuiz': '閉じる',
   'quiz.progress': '{n} / {total} 問目',
   'quiz.scoreSoFar': '正解 {points}',
