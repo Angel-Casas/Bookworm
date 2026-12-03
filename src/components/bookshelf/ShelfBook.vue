@@ -57,6 +57,7 @@ const boxStyle = computed(() => ({
     :tabindex="chosen ? 0 : -1"
     :aria-current="chosen ? 'true' : undefined"
     :aria-label="book.author ? `${book.title}, ${book.author}` : book.title"
+    :data-title="book.title"
     draggable="false"
   >
     <BookSpine

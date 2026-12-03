@@ -10,7 +10,7 @@
  * preferences — localStorage, like the view and the sort.
  */
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import {
   allTopics,
   groupByTopic,
@@ -188,3 +188,7 @@ export const useTopicsStore = defineStore('topics', () => {
     suggestionsFor,
   }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useTopicsStore, import.meta.hot))

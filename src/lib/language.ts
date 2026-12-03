@@ -48,6 +48,26 @@ export function directionOf(code: string): 'ltr' | 'rtl' {
   return isRtl(code) ? 'rtl' : 'ltr'
 }
 
+/** A language's name in English: for instructions to the model, which follow
+ *  "into German" more reliably than "into Deutsch". */
+const ENGLISH_NAMES: Record<string, string> = {
+  en: 'English',
+  es: 'Spanish',
+  fr: 'French',
+  de: 'German',
+  pt: 'Portuguese',
+  it: 'Italian',
+  ru: 'Russian',
+  zh: 'Simplified Chinese',
+  ja: 'Japanese',
+  hi: 'Hindi',
+  ar: 'Arabic',
+}
+
+export function englishName(code: string): string {
+  return ENGLISH_NAMES[code] ?? languageName(code)
+}
+
 export function languageName(code: string): string {
   return LANGUAGES.find((language) => language.code === code)?.name ?? code
 }

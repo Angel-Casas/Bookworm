@@ -34,7 +34,11 @@ const HOUSES: readonly { house: string; prefixes: readonly string[]; words?: rea
     { house: 'OpenAI', prefixes: ['openai/', 'gpt-', 'o1', 'o3', 'o4', 'azure-'], words: ['gpt'] },
     { house: 'Anthropic', prefixes: ['anthropic/', 'claude-'], words: ['claude'] },
     { house: 'Google', prefixes: ['google/', 'gemini-', 'gemma-'], words: ['gemini', 'gemma'] },
-    { house: 'DeepSeek', prefixes: ['deepseek/', 'deepseek-ai/', 'deepseek-'], words: ['deepseek'] },
+    {
+      house: 'DeepSeek',
+      prefixes: ['deepseek/', 'deepseek-ai/', 'deepseek-'],
+      words: ['deepseek'],
+    },
     { house: 'Meta', prefixes: ['meta/', 'meta-llama/', 'llama'], words: ['llama'] },
     { house: 'Mistral', prefixes: ['mistral/', 'mistralai/', 'ministral'], words: ['mistral'] },
     { house: 'Alibaba', prefixes: ['alibaba/', 'qwen/', 'qwen'], words: ['qwen'] },
@@ -89,7 +93,10 @@ export function houseOf(model: PickerModel): string {
  * the same thing, and word order never matters.
  */
 export function matchesQuery(model: PickerModel, query: string): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter((word) => word.length > 0)
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word.length > 0)
   if (words.length === 0) return true
   const haystack = `${model.name} ${model.id} ${houseOf(model)}`.toLowerCase()
   return words.every((word) => haystack.includes(word))
@@ -97,12 +104,23 @@ export function matchesQuery(model: PickerModel, query: string): boolean {
 
 export type ModelSort = 'house' | 'name' | 'cheapest' | 'priciest'
 
-export const MODEL_SORTS: readonly { id: ModelSort; label: string }[] = [
-  { id: 'house', label: 'By house' },
-  { id: 'name', label: 'By name' },
-  { id: 'cheapest', label: 'Cheapest' },
-  { id: 'priciest', label: 'Priciest' },
+/**
+ * The orders the picker offers. Labels are catalogue keys, not words: this is
+ * the pure layer, and the words belong to the reader's language.
+ */
+export const MODEL_SORTS: readonly { id: ModelSort; labelKey: `model.sort.${ModelSort}` }[] = [
+  { id: 'house', labelKey: 'model.sort.house' },
+  { id: 'name', labelKey: 'model.sort.name' },
+  { id: 'cheapest', labelKey: 'model.sort.cheapest' },
+  { id: 'priciest', labelKey: 'model.sort.priciest' },
 ] as const
+
+/**
+ * The heading of the one group a list sorted by name or price makes. Like
+ * FAVOURITES_HOUSE and OTHER_HOUSE it is a marker the picker translates, not
+ * a word to show as it is.
+ */
+export const SORTED_HOUSE = 'All models'
 
 /** What a model costs to run, for ordering: prompt + completion per million. */
 function priceOf(model: PickerModel): number | null {
@@ -161,7 +179,7 @@ export function buildModelGroups(options: BuildOptions): ModelGroup[] {
   if (options.sort !== 'house') {
     if (rest.length > 0) {
       groups.push({
-        house: MODEL_SORTS.find((entry) => entry.id === options.sort)?.label ?? 'All models',
+        house: SORTED_HOUSE,
         models: order(rest),
       })
     }

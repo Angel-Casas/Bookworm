@@ -10,50 +10,84 @@
  * room the conversation gets, and that choice is remembered per dock.
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { DEFAULT_CONTEXT_TOKENS, RESERVED_COMPLETION_TOKENS } from '@/config'
-import { estimateScope, formatEstimate } from '@/lib/scopeEstimate'
+import { formatEstimate, type ScopeEstimate } from '@/lib/scopeEstimate'
+import { costLabel, formatUsd, spendSince, type AnswerCost } from '@/lib/cost'
+import { buildConversationMarkdown, type ExportTurn } from '@/lib/chatExport'
+import { marksFilename } from '@/lib/marksExport'
+import { saveFile } from '@/services/download'
+import { needsConfirmation } from '@/lib/spendCap'
+import { fitBlocksToBudget } from '@/lib/tokens'
+import { historyBudget } from '@/lib/history'
+import type { ReadThrough } from '@/lib/scopeCut'
 import { setupFailure } from '@/lib/failure'
 import { useI18n, type MessageKey } from '@/i18n'
-import { failureWordsIn } from '@/i18n/bundles'
+import { conversationWordsIn, failureWordsIn } from '@/i18n/bundles'
 import { useLanguageStore } from '@/stores/language'
-import { OPENINGS, type Opening, type Reference } from '@/lib/prompt'
-import type { QuizSetup } from '@/lib/quiz'
+import { type Opening, type Reference } from '@/lib/prompt'
+import {
+  awayPhrase,
+  chooseOpenings,
+  daysBetween,
+  offerReturnRecap,
+  openingById,
+} from '@/lib/openings'
+import {
+  composeQuizPrompt,
+  composeQuizRequest,
+  quizTypicalReplyTokens,
+  type QuizSetup,
+} from '@/lib/quiz'
+import { useQuizStore } from '@/stores/quiz'
+import type { KeptQuiz } from '@/lib/quizPlay'
+import QuizRunner from '@/components/chat/QuizRunner.vue'
 import type { CitationSource } from '@/lib/citation'
 import type { BookMeta } from '@/lib/types'
-import { getBookSections } from '@/services/bookText'
 import { useAnnotationsStore } from '@/stores/annotations'
 import { useChatStore } from '@/stores/chat'
+import { useSpendStore } from '@/stores/spend'
+import { useChatScope, type ContextChoice } from '@/composables/useChatScope'
+import { useResizableDock } from '@/composables/useResizableDock'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { CHAT_SIZE_MAX, CHAT_SIZE_MIN } from '@/stores/ui'
 import AssistantTrouble from '@/components/chat/AssistantTrouble.vue'
 import ChatMessage from '@/components/chat/ChatMessage.vue'
-import ModelPicker from '@/components/ModelPicker.vue'
+import { useQuizHistoryStore } from '@/stores/quizHistory'
+import { useQuizNote } from '@/composables/useQuizNote'
+import type { QuizRecord } from '@/lib/quizHistory'
+import ChatHeader from '@/components/chat/ChatHeader.vue'
+import ChatComposer from '@/components/chat/ChatComposer.vue'
 import QuizSheet from '@/components/chat/QuizSheet.vue'
-import IconClose from '@/components/icons/IconClose.vue'
-import IconDetach from '@/components/icons/IconDetach.vue'
-
-/** How much of the book travels with the question. */
-type ContextChoice = 'none' | 'selection' | 'section' | 'book-so-far' | 'whole-book'
+import CardsSheet from '@/components/chat/CardsSheet.vue'
+import { composeCardsRequest, cardsTypicalReplyTokens, type CardsSetup } from '@/lib/cards'
+import { useCardsStore } from '@/stores/cards'
+import type { ScopeOption } from '@/components/chat/ScopePicker.vue'
 
 const props = defineProps<{
   book: BookMeta
   blob: Blob
   currentSectionIndex: number
+  /** Where the page on screen ends; "so far" is cut there (lib/scopeCut). */
+  readThrough?: ReadThrough | null
+  /** Sections the reader has opened, so a skipped introduction stays out. */
+  visitedSections?: readonly number[]
   selection: string | null
   /** Label for where the reader is, e.g. "Page 12" — shown in the header. */
   placeLabel?: string
+  /** When this book was open before this visit (ms), for "Where was I?". */
+  previousVisitAt?: number | null
 }>()
 
 const emit = defineEmits<{
   modelChange: [modelId: string | null]
-  jump: [position: string]
+  jump: [position: string, quote?: string | null, claim?: string | null]
   clearSelection: []
   /** The panel changed size on its own (the quiz sheet asks for room). */
   resized: []
 }>()
 
 const chat = useChatStore()
+const spendStore = useSpendStore()
 const settings = useSettingsStore()
 const language = useLanguageStore()
 const { t } = useI18n()
@@ -67,11 +101,9 @@ const open = computed({
 const question = ref('')
 const contextChoice = ref<ContextChoice>('section')
 const contextWarning = ref<string | null>(null)
-const composerRef = ref<HTMLTextAreaElement | null>(null)
+const composerRef = ref<{ focus: () => void } | null>(null)
 const scrollRef = ref<HTMLDivElement | null>(null)
-const keptAnswers = ref<Set<string>>(new Set())
 /** Positions of the reference blocks sent with each user turn, by turn index. */
-const sentSources = ref<Record<number, CitationSource[]>>({})
 
 const messages = computed(() => chat.messagesFor(props.book.id))
 const configured = computed(
@@ -80,6 +112,79 @@ const configured = computed(
 const sectionNoun = computed(() =>
   props.book.format === 'pdf' ? t('chat.scopeSectionPage') : t('chat.scopeSectionChapter'),
 )
+/**
+ * The scope, as a row of choices each priced for the question as typed
+ * (DES-18). Five estimates per keystroke: the sections' token counts are
+ * cached (useChatScope), so each is a sum, not a count.
+ */
+const scopeOptions = computed<ScopeOption[]>(() => {
+  const sectionShort =
+    props.book.format === 'pdf' ? t('chat.scopeShortPage') : t('chat.scopeShortChapter')
+  const choices: [ContextChoice, string, string][] = [
+    ['none', t('chat.scopeShortNone'), t('chat.scopeNone')],
+    ['selection', t('chat.scopeShortSelection'), t('chat.scopeSelection')],
+    ['section', sectionShort, sectionNoun.value],
+    ['book-so-far', t('chat.scopeShortSoFar'), t('chat.scopeSoFar')],
+    ['whole-book', t('chat.scopeShortWhole'), t('chat.scopeWhole')],
+  ]
+  return choices.map(([value, label, title]) => {
+    const priced = estimateFor(value, question.value)
+    return {
+      value,
+      label,
+      title,
+      price: priced.costUsd === null ? '' : formatUsd(priced.costUsd, language.code),
+      disabled: value === 'selection' && !props.selection,
+      over: priced.overBudget,
+      risky: value === 'whole-book',
+    }
+  })
+})
+
+/* ————— what answers cost (FEAT-04) ————— */
+
+/** "$0.0018 · gpt-4o-mini" on an answer's turn head. */
+function costLabelFor(cost: AnswerCost | undefined): string | undefined {
+  return cost ? costLabel(cost, language.code) : undefined
+}
+
+/** The conversation as a markdown file, as the reader saw it (FEAT-03). */
+function saveConversation(): void {
+  const turns: ExportTurn[] = messages.value.map((message) =>
+    message.role === 'user'
+      ? {
+          role: 'user',
+          text: openingLabel(message.openingId) ?? message.content,
+          ...(message.referenceLabels ? { references: message.referenceLabels } : {}),
+        }
+      : {
+          role: 'assistant',
+          text: message.content,
+          ...(message.cost ? { cost: costLabel(message.cost, language.code) } : {}),
+          ...(message.interrupted === true ? { interrupted: true } : {}),
+        },
+  )
+  const markdown = buildConversationMarkdown(
+    { title: props.book.title, author: props.book.author },
+    turns,
+    Date.now(),
+    language.code,
+    conversationWordsIn(language.code),
+  )
+  void saveFile(
+    new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
+    marksFilename(props.book.title, 'conversation'),
+  )
+}
+
+/** What this book's conversation has cost since it was opened this time. */
+const visitStart = Date.now()
+const visitSpend = computed(() => spendSince(spendStore.records, props.book.id, visitStart))
+const visitSpendLabel = computed(
+  () =>
+    `${visitSpend.value.approximate ? '≈' : ''}${formatUsd(visitSpend.value.usd, language.code)}`,
+)
+
 /** What is missing before a question can be asked at all. */
 const setupNeeded = computed(() =>
   setupFailure(
@@ -149,8 +254,6 @@ function openPanel(): void {
   void nextTick(() => composerRef.value?.focus())
 }
 
-defineExpose({ openPanel })
-
 /* ————————————————————————— models ————————————————————————— */
 
 const bookModelChoice = computed({
@@ -160,172 +263,287 @@ const bookModelChoice = computed({
 
 const effectiveModel = computed(() => settings.modelById(props.book.modelId ?? settings.modelId))
 
-function contextBudget(): number {
-  const contextLength = effectiveModel.value?.contextLength ?? DEFAULT_CONTEXT_TOKENS
-  return Math.max(1000, contextLength - RESERVED_COMPLETION_TOKENS)
-}
-
-/* ————————————————————— context and its price ————————————————————— */
-
-/**
- * Choosing a scope past where you have read IS the spoiler decision — there is
- * no second checkbox to forget. Everything up to "book so far" stays
- * spoiler-safe; the whole book cannot be.
- */
-const spoilersAllowed = computed(() => contextChoice.value === 'whole-book')
-
-/** Section texts are needed both to send AND to price, so they are cached. */
-const sectionCache = ref<{ label: string; text: string; index: number; position: string }[] | null>(
-  null,
-)
-
-async function ensureSections(): Promise<
-  { label: string; text: string; index: number; position: string }[]
-> {
-  if (sectionCache.value) return sectionCache.value
-  const sections = await getBookSections(props.book.id, props.book.format, props.blob)
-  sectionCache.value = sections.map((section) => ({
-    label: section.label,
-    text: section.text,
-    index: section.index,
-    position: section.position,
-  }))
-  return sectionCache.value
-}
-
-function chosenSections(): { label: string; text: string; position: string }[] {
-  const sections = sectionCache.value ?? []
-  if (contextChoice.value === 'section') {
-    return sections.filter((section) => section.index === props.currentSectionIndex)
-  }
-  if (contextChoice.value === 'book-so-far') {
-    return sections.filter((section) => section.index <= props.currentSectionIndex)
-  }
-  if (contextChoice.value === 'whole-book') return sections
-  return []
-}
-
-// Pricing the scope needs the book's text, so fetch it whenever the choice
-// changes — the estimate is the whole point of the control.
-watch(
-  [() => contextChoice.value, () => open.value],
-  () => {
-    if (!open.value) return
-    if (contextChoice.value === 'none' || contextChoice.value === 'selection') return
-    void ensureSections()
-  },
-  { immediate: true },
-)
-
-const estimate = computed(() => {
-  const texts: string[] = []
-  if (props.selection) texts.push(props.selection)
-  for (const section of chosenSections()) texts.push(section.text)
-  const model = effectiveModel.value
-  return estimateScope({
-    referenceTexts: texts,
-    conversationChars:
-      question.value.length +
-      messages.value.reduce((total, message) => total + message.content.length, 0),
-    budgetTokens: contextBudget(),
-    reservedCompletionTokens: RESERVED_COMPLETION_TOKENS,
-    pricing:
-      model && model.promptPrice !== null && model.completionPrice !== null
-        ? { promptPrice: model.promptPrice, completionPrice: model.completionPrice }
-        : null,
-  })
+// What the question carries and what that costs (composables/useChatScope).
+const {
+  contextBudget,
+  spoilersAllowed,
+  sectionCache,
+  sentHistory,
+  historyTokens,
+  unreadable,
+  bookTextMissing,
+  ensureSections,
+  chosenSections,
+  estimateFor,
+} = useChatScope({
+  book: () => props.book,
+  blob: () => props.blob,
+  selection: () => props.selection,
+  currentSectionIndex: () => props.currentSectionIndex,
+  readThrough: () => props.readThrough ?? null,
+  visitedSections: () => props.visitedSections,
+  messages,
+  model: effectiveModel,
+  choice: contextChoice,
+  open,
 })
+
+/** Said when earlier exchanges stay behind, so a follow-up about them is not a surprise. */
+const historyNote = computed(() => {
+  if (sentHistory.value.droppedTurns === 0) return ''
+  const kept = sentHistory.value.kept.filter((message) => message.role === 'user').length
+  return t('chat.historyTrimmed', { count: kept })
+})
+
+const estimate = computed(() => estimateFor(contextChoice.value, question.value))
 
 const estimateLabel = computed(() =>
   formatEstimate(estimate.value, language.code, t('chat.tokens')),
 )
 
+const estimateTitle = computed(() => {
+  if (estimate.value.overBudget) return t('chat.overBudget')
+  const { costUsd, maxCostUsd } = estimate.value
+  if (costUsd === null || maxCostUsd === null) return t('chat.estimate')
+  return t('chat.estimateMax', {
+    amount: formatUsd(costUsd, language.code),
+    max: formatUsd(maxCostUsd, language.code),
+  })
+})
+
 /* ————————————————————————— sending ————————————————————————— */
 
-async function collectReferences(): Promise<Reference[]> {
+async function collectReferences(choice: ContextChoice): Promise<Reference[]> {
   contextWarning.value = null
   const references: Reference[] = []
   if (props.selection) {
     references.push({ kind: 'selection', label: t('chat.selectionLabel'), text: props.selection })
   }
-  if (contextChoice.value === 'none' || contextChoice.value === 'selection') return references
+  if (choice === 'none' || choice === 'selection') return references
 
   await ensureSections()
-  const chosen = chosenSections()
+  const chosen = chosenSections(choice)
   const kind: Reference['kind'] =
-    contextChoice.value === 'section'
-      ? 'section'
-      : contextChoice.value === 'book-so-far'
-        ? 'book-so-far'
-        : 'whole-book'
+    choice === 'section' ? 'section' : choice === 'book-so-far' ? 'book-so-far' : 'whole-book'
 
   // The budget is applied here as before, but the reader was already warned by
   // the estimate — this is the belt to that pair of braces.
-  const { fitBlocksToBudget } = await import('@/lib/tokens')
+  // The book gets what the conversation leaves.
   const fitted = fitBlocksToBudget(
     chosen.map((section) => ({ label: section.label, text: section.text })),
-    contextBudget(),
+    Math.max(1000, contextBudget() - historyTokens.value),
   )
   if (fitted.truncated) {
     contextWarning.value = t('chat.trimmed')
   }
-  const positions = new Map(chosen.map((section) => [section.label, section.position]))
+  const byLabel = new Map(chosen.map((section) => [section.label, section]))
   for (const block of fitted.blocks) {
     references.push({
       kind,
       label: block.label,
       text: block.text,
-      position: positions.get(block.label),
+      position: byLabel.get(block.label)?.position,
+      ...(byLabel.get(block.label)?.partial ? { partial: true } : {}),
     })
   }
   return references
 }
 
-async function submit(): Promise<void> {
-  const text = question.value.trim()
+interface SubmitOptions {
+  /** What is asked; the composer's text when absent. */
+  text?: string
+  /** The scope to send with, without changing the menu. Defaults to the menu's. */
+  scope?: ContextChoice
+  /** The opening this came from, so the transcript can show its label. */
+  openingId?: string
+}
+
+async function submit(options: SubmitOptions = {}): Promise<void> {
+  const fromComposer = options.text === undefined
+  const text = (options.text ?? question.value).trim()
   if (text.length === 0 || chat.sending) return
-  const references = await collectReferences().catch(() => {
+  const scope = options.scope ?? contextChoice.value
+  if (bookTextMissing(scope)) {
+    // Said, not sent: a question about a page the assistant cannot read
+    // would be answered from general knowledge as if it had.
+    armed.value = null
+    contextWarning.value = unreadable.value ? t('chat.unreadable') : t('chat.noTextHere')
+    return
+  }
+  const references = await collectReferences(scope).catch(() => {
     contextWarning.value = t('chat.noText')
     return [] as Reference[]
   })
-  question.value = ''
-  // Remember where this turn's references point, so the answer's citations can
-  // be pressed. Keyed by the index the user turn will land on.
-  sentSources.value = {
-    ...sentSources.value,
-    [messages.value.length]: references
-      .filter((reference): reference is Reference & { position: string } =>
-        Boolean(reference.position),
-      )
-      .map((reference) => ({ label: reference.label, position: reference.position })),
-  }
+  // An opening leaves whatever the reader had typed where it was.
+  if (fromComposer) question.value = ''
+  armed.value = null
   await chat.send(
     props.book.id,
     { title: props.book.title, author: props.book.author },
     text,
     references,
-    spoilersAllowed.value,
+    scope === 'whole-book',
     props.book.modelId ?? null,
+    {
+      ...(options.openingId ? { openingId: options.openingId } : {}),
+      historyBudgetTokens: historyBudget(contextBudget()),
+    },
   )
 }
+
+/* ————————————————— the limit on one question (lib/spendCap) ————————————————— */
+
+/**
+ * Which send is waiting for its second press: 'send' for the composer, or an
+ * opening's id. A question priced over the reader's limit is not refused —
+ * the button says what it will cost and asks to be pressed again.
+ */
+const armed = ref<string | null>(null)
+watch([question, contextChoice, () => props.selection, effectiveModel], () => {
+  armed.value = null
+})
+
+/** True when this press only arms the send; the next press sends. */
+function confirmFirst(key: string, costUsd: number | null): boolean {
+  if (!needsConfirmation(costUsd, settings.messageCapUsd)) return false
+  if (armed.value === key) return false
+  armed.value = key
+  return true
+}
+
+function sendTyped(): void {
+  if (question.value.trim().length === 0 || chat.sending) return
+  if (confirmFirst('send', estimate.value.costUsd)) return
+  void submit()
+}
+
+const sendLabel = computed(() =>
+  armed.value === 'send'
+    ? t('chat.confirmSend', { amount: formatUsd(estimate.value.costUsd, language.code) })
+    : t('chat.send'),
+)
 
 /** Enter sends; Shift+Enter breaks the line — this panel is for long questions. */
 function onComposerKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
   event.preventDefault()
-  void submit()
+  sendTyped()
+}
+
+/* ————————————————————————— openings ————————————————————————— */
+
+/** The scope an opening sends with: its own, or the menu's when it keeps it. */
+function openingScope(opening: Opening): ContextChoice {
+  return opening.scope === 'keep' ? contextChoice.value : opening.scope
+}
+
+/** How far through the chapter on screen, for the chapter-end openings. EPUB
+ *  only: a PDF's "section" is a page, and every page ends. */
+const sectionProgress = computed<number | null>(() => {
+  if (props.book.format !== 'epub') return null
+  const through = props.readThrough
+  if (!through || through.sectionIndex !== props.currentSectionIndex) return null
+  const section = sectionCache.value?.find((candidate) => candidate.index === through.sectionIndex)
+  if (!section || section.text.length === 0) return null
+  return Math.min(1, through.chars / section.text.length)
+})
+
+/** The buttons for this moment (lib/openings), not the same five for every page. */
+const daysAway = computed(() => daysBetween(props.previousVisitAt, Date.now()))
+// Six where there is room; four on a phone, where every row of buttons is a
+// row of the conversation hidden.
+const narrowQuery = window.matchMedia?.('(max-width: 640px)')
+const narrow = ref(narrowQuery?.matches ?? false)
+const onNarrowChange = (event: MediaQueryListEvent): void => {
+  narrow.value = event.matches
+}
+narrowQuery?.addEventListener?.('change', onNarrowChange)
+onBeforeUnmount(() => narrowQuery?.removeEventListener?.('change', onNarrowChange))
+const availableOpenings = computed(() =>
+  chooseOpenings(
+    {
+      progress: props.book.progress ?? null,
+      sectionProgress: sectionProgress.value,
+      selection: props.selection,
+      hasText: !unreadable.value,
+      finished: props.book.finishedAt != null,
+      daysAway: daysAway.value,
+    },
+    narrow.value ? 4 : 6,
+  ),
+)
+
+/* ————— the card above the page for a returning reader (FEAT-01) ————— */
+
+/** Whether to offer "Remind me where I was" above the page. */
+const returnRecap = computed(() =>
+  offerReturnRecap({
+    daysAway: daysAway.value,
+    progress: props.book.progress ?? null,
+    finished: props.book.finishedAt != null,
+    hasText: !unreadable.value,
+  }),
+)
+/** "3 weeks ago", for the card. */
+const awayFor = computed(() =>
+  daysAway.value === null ? '' : awayPhrase(daysAway.value, language.code),
+)
+/** "≈ $0.0031": the recap's own price, the one on its button in here. */
+const recapPrice = computed(() => {
+  const cost = openingEstimates.value.recap?.costUsd ?? null
+  return cost === null ? '' : `≈ ${formatUsd(cost, language.code)}`
+})
+/** The card's button: the assistant opens and asks its "Where was I?". */
+async function askRecap(): Promise<void> {
+  const recap = openingById('recap')
+  if (!recap) return
+  openPanel()
+  await useOpening(recap)
+}
+
+/** Each opening's price, shown on the button before it is pressed. */
+const openingEstimates = computed(() => {
+  const estimates: Record<string, ScopeEstimate> = {}
+  for (const opening of availableOpenings.value) {
+    if (opening.id === 'quiz' || opening.id === 'cards') continue
+    estimates[opening.id] = estimateFor(openingScope(opening), opening.question)
+  }
+  return estimates
+})
+
+function openingPrice(opening: Opening): string {
+  const cost = openingEstimates.value[opening.id]?.costUsd ?? null
+  if (cost === null) return ''
+  const amount = formatUsd(cost, language.code)
+  return armed.value === opening.id ? t('chat.confirmShort', { amount }) : `≈ ${amount}`
+}
+
+/** The button's own words, for a turn that came from one. */
+function openingLabel(openingId: string | undefined): string | undefined {
+  const opening = openingById(openingId)
+  return opening ? t(opening.labelKey as MessageKey) : undefined
 }
 
 async function useOpening(opening: Opening): Promise<void> {
   if (chat.sending) return
   // The quiz is the one opening worth setting up first — see QuizSheet.vue.
+  // Setting one up costs nothing, so it opens with or without a key; starting
+  // it without one meets the same setup notice as any question.
   if (opening.id === 'quiz') {
     openQuiz()
     return
   }
-  if (opening.scope !== 'keep') contextChoice.value = opening.scope
-  question.value = opening.question
-  await submit()
+  if (opening.id === 'cards') {
+    openCards()
+    return
+  }
+  if (!configured.value) {
+    // Pressed before there is a key: take the reader to where one goes.
+    ui.toggleOverlay('settings')
+    return
+  }
+  if (confirmFirst(opening.id, openingEstimates.value[opening.id]?.costUsd ?? null)) return
+  await submit({ text: opening.question, scope: openingScope(opening), openingId: opening.id })
 }
 
 /* ————————————————————————— the quiz ————————————————————————— */
@@ -338,11 +556,8 @@ function applyQuizScope(): void {
   contextChoice.value = quizDraft.value.scope
 }
 
-// Opening the sheet grows the drawer, and the drawer's size comes out of the
-// book's pane — so the reader is told in the same tick, as with focus mode.
-watch(quizOpen, () => emit('resized'))
-
 function openQuiz(): void {
+  void quizHistory.load(props.book.id)
   quizDraft.value = { ...ui.quizSetup }
   applyQuizScope()
   quizOpen.value = true
@@ -357,27 +572,176 @@ function onQuizUpdate(next: QuizSetup): void {
   applyQuizScope()
 }
 
-async function startQuiz(prompt: string): Promise<void> {
+const quiz = useQuizStore()
+const quizHistory = useQuizHistoryStore()
+const { noteText: quizNoteText } = useQuizNote()
+
+/** Play a quiz from the history again: no request, the same questions. */
+function replayFromHistory(record: QuizRecord): void {
   quizOpen.value = false
-  applyQuizScope()
-  question.value = prompt
-  await submit()
+  quiz.replay(props.book.id, record.quiz, props.book.modelId ?? null, props.placeLabel ?? null)
 }
 
-const availableOpenings = computed(() =>
-  OPENINGS.filter((opening) => !opening.needsSelection || props.selection !== null),
+/** Carry on a quiz left half-way, from its first unanswered question. */
+function resumeFromHistory(record: QuizRecord): void {
+  quizOpen.value = false
+  quiz.resume(props.book.id, record, props.book.modelId ?? null)
+}
+
+/** Keep a quiz from the history in the notes, as the end of a quiz does. */
+async function keepFromHistory(record: QuizRecord): Promise<void> {
+  const text = quizNoteText(record.quiz.questions, record.marks, record.points, record.out)
+  await keepQuizResult(text, record.quiz, record.id)
+}
+/** A quiz on screen — being written, played, or showing its score. */
+const quizActive = computed(() => quiz.phase !== 'idle' || quiz.failure !== null)
+// Opening the setup, or playing a quiz, grows the drawer, and the drawer's
+// size comes out of the book's pane — so the reader is told in the same tick,
+// as with focus mode. The room is given back when the quiz ends.
+watch([quizOpen, quizActive], () => emit('resized'))
+
+/** The quiz is priced as what it is: one request, no conversation, a longer reply. */
+const quizEstimate = computed(() =>
+  estimateFor(
+    quizDraft.value.scope,
+    composeQuizRequest(quizDraft.value),
+    quizTypicalReplyTokens(quizDraft.value.count),
+    false,
+  ),
 )
+const quizEstimateLabel = computed(() =>
+  formatEstimate(quizEstimate.value, language.code, t('chat.tokens')),
+)
+
+/** Write the quiz: the book text goes out with this request and no other. */
+async function startQuiz(): Promise<void> {
+  const setup = quizDraft.value
+  quizOpen.value = false
+  applyQuizScope()
+  if (!configured.value) {
+    ui.toggleOverlay('settings')
+    return
+  }
+  if (bookTextMissing(setup.scope)) {
+    contextWarning.value = unreadable.value ? t('chat.unreadable') : t('chat.noTextHere')
+    return
+  }
+  contextWarning.value = null
+  const references = await collectReferences(setup.scope).catch(() => [] as Reference[])
+  await quiz.start(
+    props.book.id,
+    { title: props.book.title, author: props.book.author },
+    setup,
+    references,
+    props.book.modelId ?? null,
+    props.placeLabel ?? null,
+  )
+}
+
+/* ————————————————————————— flashcards ————————————————————————— */
+
+const cards = useCardsStore()
+const cardsOpen = ref(false)
+const cardsDraft = ref<CardsSetup>({ ...ui.cardsSetup })
+function openCards(): void {
+  void cards.load()
+  cardsDraft.value = { ...ui.cardsSetup }
+  contextChoice.value = cardsDraft.value.scope
+  quizOpen.value = false
+  cardsOpen.value = true
+}
+function onCardsUpdate(next: CardsSetup): void {
+  cardsDraft.value = next
+  ui.setCardsSetup(next)
+  contextChoice.value = next.scope
+}
+watch(cardsOpen, () => emit('resized'))
+/** Priced as what it is: one request, a reply of about 90 tokens a card. */
+const cardsEstimate = computed(() =>
+  estimateFor(
+    cardsDraft.value.scope,
+    composeCardsRequest(cardsDraft.value),
+    cardsTypicalReplyTokens(cardsDraft.value.count),
+    false,
+  ),
+)
+const cardsEstimateLabel = computed(() =>
+  formatEstimate(cardsEstimate.value, language.code, t('chat.tokens')),
+)
+/** Write the deck: the book text goes out with this request and no other. */
+async function writeCards(): Promise<void> {
+  const setup = cardsDraft.value
+  contextChoice.value = setup.scope
+  if (!configured.value) {
+    ui.toggleOverlay('settings')
+    return
+  }
+  if (bookTextMissing(setup.scope)) {
+    contextWarning.value = unreadable.value ? t('chat.unreadable') : t('chat.noTextHere')
+    cardsOpen.value = false
+    return
+  }
+  contextWarning.value = null
+  const references = await collectReferences(setup.scope).catch(() => [] as Reference[])
+  await cards.write(
+    props.book.id,
+    { title: props.book.title, author: props.book.author },
+    setup,
+    references,
+    props.book.modelId ?? null,
+    props.placeLabel ?? null,
+  )
+}
+
+/** A model that cannot write the quiz as data can still run one in the chat. */
+async function quizInChat(): Promise<void> {
+  const setup = quiz.setup ?? quizDraft.value
+  quiz.close()
+  await submit({ text: composeQuizPrompt(setup), scope: setup.scope })
+}
+
+/** The result, with the book's other notes. */
+async function keepQuizResult(
+  text: string,
+  kept: KeptQuiz | null,
+  recordId: string | null = quiz.historyId,
+): Promise<void> {
+  const position = props.book.position ?? String(Math.max(1, props.currentSectionIndex + 1))
+  const label =
+    props.placeLabel && props.placeLabel.length > 0
+      ? t('quiz.noteLabel', { place: props.placeLabel })
+      : t('quiz.title')
+  // The quiz itself goes with the note, so it can be played again from there.
+  const noteId = await annotations.add(
+    props.book.id,
+    'note',
+    position,
+    label,
+    text,
+    null,
+    kept ? { quiz: kept } : {},
+  )
+  // The history remembers which note holds it, so it shows as kept there.
+  if (noteId && recordId) await quizHistory.markKept(props.book.id, recordId, noteId)
+}
+
+function quizAgain(): void {
+  quiz.close()
+  openQuiz()
+}
 
 /* ————————————————————— keeping and clearing ————————————————————— */
 
 async function keepAnswer(index: number): Promise<void> {
   const message = messages.value[index]
-  if (!message || message.content.length === 0) return
+  // Kept once: the mark is stored with the answer, so a reload cannot make a
+  // second note of it (BUG-11).
+  if (!message || message.content.length === 0 || message.keptAt != null) return
+  if (!(await chat.markKept(props.book.id, index))) return
   const label =
     props.placeLabel && props.placeLabel.length > 0 ? props.placeLabel : t('chat.keptAnswer')
   const position = props.book.position ?? String(Math.max(1, props.currentSectionIndex + 1))
   await annotations.add(props.book.id, 'note', position, label, message.content)
-  keptAnswers.value = new Set(keptAnswers.value).add(String(index))
 }
 
 function copyAnswer(index: number): void {
@@ -387,57 +751,28 @@ function copyAnswer(index: number): void {
 
 async function clearAll(): Promise<void> {
   await chat.clearConversation(props.book.id)
-  sentSources.value = {}
-  keptAnswers.value = new Set()
 }
 
-/** The sources an answer at `index` may cite: those sent with the turn before. */
+/** The sources an answer at `index` may cite: those stored with the question before it. */
 function sourcesFor(index: number): CitationSource[] {
-  return sentSources.value[index - 1] ?? []
+  return messages.value[index - 1]?.sources ?? []
 }
 
 /* ————————————————————— the shared edge ————————————————————— */
 
 const rootRef = ref<HTMLDivElement | null>(null)
-const dragging = ref(false)
-const size = computed(() => ui.chatSize[ui.chatDock])
-
-function onGripDown(event: PointerEvent): void {
-  const stage = rootRef.value?.parentElement
-  if (!stage) return
-  dragging.value = true
-  ;(event.target as Element).setPointerCapture?.(event.pointerId)
-  const box = stage.getBoundingClientRect()
-
-  const move = (moveEvent: PointerEvent): void => {
-    const percent =
-      ui.chatDock === 'drawer'
-        ? ((box.bottom - moveEvent.clientY) / box.height) * 100
-        : ((box.right - moveEvent.clientX) / box.width) * 100
-    ui.setChatSize(percent)
-  }
-  const up = (): void => {
-    dragging.value = false
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', up)
-    // A finger's drag can be TAKEN from us — the browser decides mid-gesture
-    // that it was a scroll after all and sends pointercancel instead of
-    // pointerup. Without this the panel stayed stuck in "dragging" for good.
-    window.removeEventListener('pointercancel', up)
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', up)
-  window.addEventListener('pointercancel', up)
-}
-
-/** The grip is a real control: arrows resize it without a mouse. */
-function onGripKey(event: KeyboardEvent): void {
-  const grow = ui.chatDock === 'drawer' ? 'ArrowUp' : 'ArrowLeft'
-  const shrink = ui.chatDock === 'drawer' ? 'ArrowDown' : 'ArrowRight'
-  if (event.key !== grow && event.key !== shrink) return
-  event.preventDefault()
-  ui.setChatSize(size.value + (event.key === grow ? 4 : -4))
-}
+// Opened with the panel already showing, there is never a plate — and the
+// watcher above, which only hears CHANGES, never said so: the row kept its
+// fallback reservation and the pager arrow sat a plate's width from the edge.
+watch(
+  rootRef,
+  (root) => {
+    if (root && !toggleRef.value) publishPlateRoom(null)
+  },
+  { flush: 'post' },
+)
+// Dragging, or arrow-keying, the edge the book and the assistant share.
+const { dragging, size, onGripDown, onGripKey } = useResizableDock(rootRef)
 
 // New words should not scroll away from someone reading further up, so only
 // follow the stream when they are already at the bottom.
@@ -459,9 +794,13 @@ watch(
 
 onBeforeUnmount(() => {
   if (chat.sending) chat.stop()
+  // A quiz belongs to the book it was written from.
+  quiz.close()
   plateWatcher?.disconnect()
   coarse?.removeEventListener('change', readPointer)
 })
+
+defineExpose({ openPanel, returnRecap, awayFor, recapPrice, askRecap })
 </script>
 
 <template>
@@ -472,7 +811,7 @@ onBeforeUnmount(() => {
       open ? `dock-${ui.chatDock}` : 'closed',
       {
         dragging,
-        'quiz-open': quizOpen,
+        'quiz-open': quizOpen || quizActive,
         'under-overlay': ui.overlay !== null,
         'needs-setup': setupNeeded !== null,
       },
@@ -509,7 +848,7 @@ onBeforeUnmount(() => {
         <i aria-hidden="true"></i>
       </div>
 
-      <aside class="chat-panel" data-testid="chat-panel" aria-label="Book assistant">
+      <aside class="chat-panel" data-testid="chat-panel" :aria-label="t('chat.panelLabel')">
         <!-- Setting up a quiz takes the whole panel: for those few seconds it
              IS the panel's job, and a form squeezed under the conversation
              would be a worse version of both. It rises over the conversation
@@ -519,62 +858,65 @@ onBeforeUnmount(() => {
           <QuizSheet
             v-if="quizOpen"
             :setup="quizDraft"
-            :estimate-label="estimateLabel"
-            :estimate-over="estimate.overBudget"
-            :busy="chat.sending"
+            :estimate-label="quizEstimateLabel"
+            :estimate-over="quizEstimate.overBudget"
+            :busy="chat.sending || quiz.phase === 'writing'"
+            :book-id="book.id"
+            :history="quizHistory.recordsFor(book.id)"
             @update:setup="onQuizUpdate"
             @close="quizOpen = false"
             @start="startQuiz"
+            @replay="replayFromHistory"
+            @resume="resumeFromHistory"
+            @clear="quizHistory.clear(book.id)"
+            @keep="keepFromHistory"
+            @remove="(record) => quizHistory.remove(book.id, record.id)"
+          />
+        </Transition>
+        <Transition name="panel-rise">
+          <CardsSheet
+            v-if="cardsOpen"
+            :setup="cardsDraft"
+            :estimate-label="cardsEstimateLabel"
+            :estimate-over="cardsEstimate.overBudget"
+            :busy="chat.sending || cards.phase === 'writing'"
+            :book-id="book.id"
+            @update:setup="onCardsUpdate"
+            @close="cardsOpen = false"
+            @write="writeCards"
+            @review="ui.openReview(book.id)"
           />
         </Transition>
 
-        <header class="chat-header">
-          <strong>Bookworm</strong>
-          <span v-if="placeLabel" class="place" data-testid="chat-place">{{ placeLabel }}</span>
-          <span class="spoiler-state" :data-safe="!spoilersAllowed">
-            {{ spoilersAllowed ? t('chat.spoilersOn') : t('chat.spoilerSafe') }}
-          </span>
-          <div class="header-actions">
-            <button
-              v-if="messages.length > 0"
-              type="button"
-              class="ghost"
-              data-testid="chat-clear"
-              :title="t('chat.clearTitle')"
-              @click="clearAll"
-            >
-              {{ t('chat.clear') }}
-            </button>
-            <button
-              type="button"
-              class="icon-btn"
-              data-testid="chat-dock-toggle"
-              :aria-pressed="ui.chatDock === 'side'"
-              :title="ui.chatDock === 'drawer' ? t('chat.toSide') : t('chat.toBottom')"
-              :aria-label="ui.chatDock === 'drawer' ? t('chat.toSide') : t('chat.toBottom')"
-              @click="ui.toggleChatDock()"
-            >
-              <IconDetach :dock="ui.chatDock" class="ctl-icon" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              class="icon-btn"
-              data-testid="chat-close"
-              :aria-label="t('chat.close')"
-              :title="t('overlay.close')"
-              @click="open = false"
-            >
-              <IconClose class="ctl-icon" aria-hidden="true" />
-            </button>
-          </div>
-        </header>
+        <ChatHeader
+          :place-label="placeLabel"
+          :visit-spend-label="visitSpend.count > 0 ? visitSpendLabel : null"
+          :spoilers-allowed="spoilersAllowed"
+          :has-messages="messages.length > 0"
+          :sending="chat.sending"
+          :dock="ui.chatDock"
+          @save="saveConversation"
+          @clear="clearAll"
+          @toggle-dock="ui.toggleChatDock()"
+          @close="open = false"
+        />
 
         <!-- Not set up yet is a failure like any other: it says what is
              missing and offers the one place that fixes it, over the book
              rather than instead of it. -->
         <AssistantTrouble v-if="setupNeeded" :failure="setupNeeded" class="trouble-block" />
 
-        <div ref="scrollRef" class="messages" data-testid="chat-messages" @scroll="onScroll">
+        <!-- While a quiz runs it takes the conversation's place; the
+             conversation is untouched underneath and comes back after. -->
+        <QuizRunner
+          v-if="quizActive"
+          @jump="(position: string, quote?: string | null) => emit('jump', position, quote)"
+          @keep="keepQuizResult"
+          @again="quizAgain"
+          @in-chat="quizInChat"
+          @retry-writing="startQuiz"
+        />
+        <div v-else ref="scrollRef" class="messages" data-testid="chat-messages" @scroll="onScroll">
           <div v-if="messages.length === 0" class="opener">
             <p class="opener-lede">{{ t('chat.lede') }}</p>
           </div>
@@ -588,8 +930,14 @@ onBeforeUnmount(() => {
             :streaming="
               chat.sending && index === messages.length - 1 && message.role === 'assistant'
             "
-            :kept="keptAnswers.has(String(index))"
-            @jump="emit('jump', $event)"
+            :kept="message.keptAt != null"
+            :interrupted="message.interrupted === true"
+            :display="message.role === 'user' ? openingLabel(message.openingId) : undefined"
+            :cost-label="message.role === 'assistant' ? costLabelFor(message.cost) : undefined"
+            @jump="
+              (position: string, quote?: string | null, claim?: string | null) =>
+                emit('jump', position, quote, claim)
+            "
             @keep="keepAnswer(index)"
             @copy="copyAnswer(index)"
           />
@@ -601,7 +949,19 @@ onBeforeUnmount(() => {
           class="trouble-block"
           @retry="chat.retry()"
         />
-        <p v-if="contextWarning" class="warning">{{ contextWarning }}</p>
+        <p
+          v-if="unreadable && contextWarning !== t('chat.unreadable')"
+          class="warning"
+          data-testid="no-book-text"
+        >
+          {{ t('chat.unreadable') }}
+        </p>
+        <p v-if="contextWarning" class="warning" data-testid="context-warning">
+          {{ contextWarning }}
+        </p>
+        <p v-if="historyNote" class="history-note" data-testid="history-trimmed">
+          {{ historyNote }}
+        </p>
 
         <!-- Openings: an empty box is the hardest thing to answer — and
              "Where was I?" or "Quiz me" are wanted mid-conversation just as
@@ -609,110 +969,56 @@ onBeforeUnmount(() => {
 
              It stays before there is a key, too. Hiding it left the lede
              above offering "one of these" over an empty panel, which reads as
-             a row that has gone missing rather than one that is waiting: the
-             buttons are simply dead until the setup notice overhead has been
-             answered. -->
-        <div class="openings" data-testid="chat-openings">
+             a row that has gone missing rather than one that is waiting.
+             Pressed before there is a key, a button opens the settings where
+             one goes.
+
+             Each says what it would cost: an opening can send more of the
+             book than the menu below is set to ("Where was I?" sends
+             everything read so far), so its price is its own, and the menu
+             is left as the reader set it. -->
+        <div v-if="!quizActive" class="openings" data-testid="chat-openings">
           <button
             v-for="opening in availableOpenings"
             :key="opening.id"
             type="button"
             class="opening"
-            :disabled="chat.sending || !configured"
+            :class="{ armed: armed === opening.id }"
+            :disabled="chat.sending"
             :data-testid="`opening-${opening.id}`"
             @click="useOpening(opening)"
           >
-            {{ t(opening.labelKey as MessageKey) }}
+            <span class="opening-label">{{ t(opening.labelKey as MessageKey) }}</span>
+            <span
+              v-if="configured && openingPrice(opening)"
+              class="opening-price"
+              :data-testid="`opening-price-${opening.id}`"
+              >{{ openingPrice(opening) }}</span
+            >
           </button>
         </div>
 
-        <form class="composer" @submit.prevent="submit">
-          <!-- The passage travels as a chip you can see and drop, not as a
-               sentence of prose that is silently attached. -->
-          <div v-if="selection" class="chip" data-testid="selection-chip">
-            <span class="chip-quote"
-              >“{{ selection.length > 140 ? selection.slice(0, 140) + '…' : selection }}”</span
-            >
-            <button
-              type="button"
-              class="chip-drop"
-              :aria-label="t('chat.dropSelection')"
-              :title="t('chat.remove')"
-              data-testid="drop-selection"
-              @click="emit('clearSelection')"
-            >
-              <IconClose class="chip-x" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div class="controls">
-            <label class="control">
-              <span class="control-label">{{ t('chat.sends') }}</span>
-              <select v-model="contextChoice" data-testid="context-choice">
-                <option value="none">{{ t('chat.scopeNone') }}</option>
-                <option value="selection" :disabled="!selection">
-                  {{ t('chat.scopeSelection') }}
-                </option>
-                <option value="section">{{ sectionNoun }}</option>
-                <option value="book-so-far">{{ t('chat.scopeSoFar') }}</option>
-                <option value="whole-book">{{ t('chat.scopeWhole') }}</option>
-              </select>
-            </label>
-            <span
-              class="estimate"
-              :class="{ over: estimate.overBudget }"
-              data-testid="scope-estimate"
-              :title="estimate.overBudget ? t('chat.overBudget') : t('chat.estimate')"
-            >
-              {{ estimate.overBudget ? t('chat.wontFit') : '' }}{{ estimateLabel }}
-            </span>
-            <span class="control model" data-testid="book-model">
-              <span class="control-label">{{ t('chat.model') }}</span>
-              <ModelPicker
-                v-model="bookModelChoice"
-                size="small"
-                :label="t('chat.modelForBook')"
-                :models="settings.models"
-                :favourite-ids="settings.favoriteModelIds"
-                :loading="settings.modelsLoading"
-                :failure="settings.modelsFailure"
-                @reload="settings.loadModels(true)"
-                :fallback-label="t('chat.modelDefault')"
-                :fallback-detail="settings.modelId || t('chat.modelNoneYet')"
-                @toggle-favourite="settings.toggleFavorite"
-              />
-            </span>
-          </div>
-          <div class="composer-row">
-            <textarea
-              ref="composerRef"
-              v-model="question"
-              rows="2"
-              :placeholder="t(typedOn === 'touch' ? 'chat.placeholderTouch' : 'chat.placeholder')"
-              data-testid="chat-input"
-              @keydown="onComposerKeydown"
-            ></textarea>
-            <button
-              v-if="chat.sending"
-              type="button"
-              class="stop"
-              data-testid="chat-stop"
-              :title="t('chat.stopTitle')"
-              @click="chat.stop()"
-            >
-              {{ t('chat.stop') }}
-            </button>
-            <button
-              v-else
-              type="submit"
-              class="send"
-              :disabled="!configured"
-              data-testid="chat-send"
-            >
-              {{ t('chat.send') }}
-            </button>
-          </div>
-        </form>
+        <ChatComposer
+          v-if="!quizActive"
+          ref="composerRef"
+          v-model:question="question"
+          v-model:context-choice="contextChoice"
+          v-model:book-model-choice="bookModelChoice"
+          :selection="selection"
+          :scope-options="scopeOptions"
+          :over-budget="estimate.overBudget"
+          :estimate-label="estimateLabel"
+          :estimate-title="estimateTitle"
+          :sending="chat.sending"
+          :configured="configured"
+          :armed="armed"
+          :send-label="sendLabel"
+          :typed-on="typedOn"
+          @submit="sendTyped()"
+          @stop="chat.stop()"
+          @clear-selection="emit('clearSelection')"
+          @composer-keydown="onComposerKeydown"
+        />
       </aside>
     </template>
   </div>
@@ -805,7 +1111,7 @@ onBeforeUnmount(() => {
 /* The quiz sheet asks for the room it needs and gives it back on close — the
    drawer's remembered size is a reading preference, not a form's budget. */
 .chat-root.dock-drawer.quiz-open {
-  height: calc(max(var(--chat-size), 58%) - var(--chat-gap));
+  height: calc(max(var(--chat-size), 64%) - var(--chat-gap));
 }
 .chat-root.dock-side {
   flex-direction: row;
@@ -897,38 +1203,6 @@ onBeforeUnmount(() => {
   gap: 0.5rem;
   padding: 0.2rem 1rem 0.9rem;
 }
-.chat-header {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  padding-bottom: 0.45rem;
-  border-bottom: 1px solid var(--hair-soft);
-}
-.chat-header strong {
-  font-family: var(--font-mono);
-  font-weight: 400;
-  font-size: 0.62rem;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
-  color: var(--gold);
-}
-.place,
-.spoiler-state {
-  font-family: var(--font-mono);
-  font-size: 0.55rem;
-  letter-spacing: 0.14em;
-  color: var(--text-faint);
-  white-space: nowrap;
-}
-.spoiler-state[data-safe='false'] {
-  color: var(--gold-mid);
-}
-.header-actions {
-  margin-inline-start: auto;
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
 .ghost {
   border-color: transparent;
   color: var(--text-faint);
@@ -984,181 +1258,81 @@ onBeforeUnmount(() => {
   max-width: 40rem;
 }
 
-/* ————— openings ————— */
+/* ————— openings —————
+   One row, always. Wrapped, four priced buttons stood three rows deep on a
+   phone and took the conversation's room; a row that scrolls sideways costs
+   one button's height wherever it is. */
 .openings {
   display: flex;
   gap: 0.4rem;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  /* Room for a focus ring, which the scroll box would otherwise clip. */
+  padding: 3px 3px 4px;
+  margin: -3px -3px -4px;
 }
+/* Where there is room, six openings in two full rows: each grows to share
+   its row, so the rows end flush rather than ragged. */
 .opening {
-  font-size: 0.56rem;
-  padding: 0.45em 0.85em;
-  color: var(--text-dim);
+  flex: 1 1 auto;
+}
+/* A phone: one row that scrolls sideways — every row of buttons is a row of
+   the conversation hidden. */
+@media (max-width: 640px) {
+  .openings {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .opening {
+    flex: none;
+  }
+}
+/* A button with a question on it, not a control label: set in the book's
+   serif at reading size, sentence case — the old 9px mono capitals read as
+   fine print. The price sits under it in the mono the app counts in. */
+.opening {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.8rem;
+  font-family: var(--font-serif);
+  font-size: 0.95rem;
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: 1.2;
+  color: var(--text);
+  border-color: var(--hair-soft);
+  border-radius: 6px;
+  text-align: start;
 }
 .opening:hover:not(:disabled) {
   color: var(--gold);
-}
-
-/* ————— the composer ————— */
-.composer {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-.chip {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  padding: 0.4rem 0.5rem 0.4rem 0.7rem;
-  border: 1px solid var(--hair-soft);
-  border-left: 2px solid var(--hair);
-  border-radius: 3px;
-  background: var(--bg-raise);
-}
-.chip-quote {
-  flex: 1;
-  min-width: 0;
-  font-size: 0.82rem;
-  font-style: italic;
-  color: var(--text-dim);
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-.chip-drop {
-  flex-shrink: 0;
-  display: grid;
-  place-items: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  padding: 0;
-  border-color: transparent;
-  border-radius: 50%;
-  color: var(--text-faint);
-}
-.chip-drop:hover {
-  color: var(--gold);
-  border-color: var(--hair-soft);
-}
-.chip-x {
-  width: 10px;
-  height: 10px;
-  display: block;
-}
-.composer-row {
-  display: flex;
-  gap: 0.5rem;
-  align-items: stretch;
-}
-.composer-row textarea {
-  flex: 1;
-  resize: none;
-  min-height: 3.1rem;
-  max-height: 40vh;
-  font-size: 0.95rem;
-  line-height: 1.5;
-}
-.send,
-.stop {
-  align-self: stretch;
-  padding-inline: 1.3em;
-  white-space: nowrap;
-}
-.send {
-  color: var(--gold);
   border-color: var(--hair);
 }
-.send:hover:not(:disabled) {
-  color: var(--gold-ink);
-  background: var(--gold);
-}
-.stop {
-  color: var(--danger);
-  border-color: rgba(224, 162, 162, 0.35);
-}
-
-/* ————— what travels with the question ————— */
-/* ————— what the question carries, above the box it is typed in —————
-   These two decide what a question COSTS, so they are read before it is
-   written, not found underneath it after — and on a phone the picker at the
-   bottom of the panel could be scrolled off the screen entirely.
-
-   The panel is the container they answer to, not the window: detached to a
-   narrow column on a wide screen it is as tight as a phone, and a media query
-   would call it roomy. */
-.composer {
-  container-type: inline-size;
-  /* Whatever else gives, the box you type in does not. */
-  flex-shrink: 0;
-}
-.controls {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem 0.75rem;
-  flex-wrap: wrap;
-  margin-bottom: 0.45rem;
-}
-/* Narrow: the two controls share the line and the price takes one of its own
-   underneath, rather than each landing on a line of its own and spending three
-   lines of a phone's height on two words and a number. */
-@container (max-width: 27rem) {
-  .controls {
-    gap: 0.3rem 0.6rem;
-  }
-  .controls .control {
-    flex: 1 1 0;
-    min-width: 0;
-  }
-  .controls .control select {
-    min-width: 0;
-    width: 100%;
-  }
-  .controls .estimate {
-    order: 3;
-    flex-basis: 100%;
-  }
-  .controls .model {
-    margin-inline-start: 0;
-  }
-}
-.control {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.8rem;
-  color: var(--text-dim);
-}
-.control-label {
+.opening-price {
   font-family: var(--font-mono);
-  font-size: 0.55rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
   color: var(--text-faint);
 }
-.control select {
+/* Over the reader's limit, pressed once: the price is the question now. */
+.opening.armed {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.opening.armed .opening-price {
+  color: var(--gold);
+}
+
+.history-note {
+  margin: 0.2rem 0 0;
   font-size: 0.78rem;
-  padding: 0.3em 0.5em;
-}
-/* The picker owns its own trigger width; the row only says where it sits. */
-.model {
-  position: relative;
-  min-width: 0;
-}
-.estimate {
-  font-family: var(--font-mono);
-  font-size: 0.58rem;
-  letter-spacing: 0.08em;
+  font-style: italic;
   color: var(--text-faint);
-  white-space: nowrap;
 }
-.estimate.over {
-  color: var(--danger);
-}
-.model {
-  margin-inline-start: auto;
-}
-
 .trouble-block {
   margin: 0.2rem 0;
   /* It can be read by scrolling; it cannot push the composer off the panel. */

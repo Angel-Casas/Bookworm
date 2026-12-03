@@ -14,7 +14,7 @@ defineProps<{ lit?: boolean }>()
     >
       <circle cx="20" cy="5" r="2.8" />
       <path d="M20 7.8v4.7" />
-      <circle cx="20" cy="28" r="15.5" />
+      <circle class="face" cx="20" cy="28" r="15.5" />
     </g>
     <ellipse class="halo" cx="20" cy="27" rx="9.5" ry="8.5" />
     <g
@@ -31,6 +31,12 @@ defineProps<{ lit?: boolean }>()
 </template>
 
 <style scoped>
+/* The ring's face is clear by default; where the lamp hangs over something
+   (the reader's gold progress line), the host gives it the ground's colour
+   with --lamp-face, so the lamp hides what it hangs in front of. */
+.lamp .face {
+  fill: var(--lamp-face, none);
+}
 .lamp .halo {
   fill: var(--gold);
   opacity: 0;

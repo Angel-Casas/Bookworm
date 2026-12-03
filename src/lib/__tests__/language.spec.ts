@@ -3,6 +3,7 @@ import {
   DEFAULT_LANGUAGE,
   LANGUAGES,
   directionOf,
+  englishName,
   guessLanguage,
   isLanguageCode,
   isRtl,
@@ -64,5 +65,13 @@ describe('guessLanguage', () => {
 
   it('ignores junk in the list', () => {
     expect(guessLanguage([undefined as unknown as string, '', 'de'])).toBe('de')
+  })
+})
+
+describe('englishName', () => {
+  it('names every offered language in English', () => {
+    for (const language of LANGUAGES)
+      expect(englishName(language.code)).toMatch(/^[A-Z][a-z]+( [A-Z][a-z]+)?$/)
+    expect(englishName('de')).toBe('German')
   })
 })

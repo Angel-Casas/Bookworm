@@ -26,6 +26,9 @@ export interface Failure {
   message: string
   action: FailureAction
   actionLabel: string | null
+  /** NanoGPT's own words, when it said why — shown under the message, so a
+   *  refused request can be understood rather than guessed at. */
+  detail?: string
 }
 
 export interface FailureWords {
@@ -94,6 +97,52 @@ const ACTIONS: Record<FailureKind, FailureAction> = {
   unknown: 'retry',
 }
 
+/**
+ * Put the status into a message. Most messages carry "(HTTP {status})"
+ * themselves; the catch-all writes only "{status}" — "The request
+ * failed{status}." — and gets " (HTTP 400)" there, or nothing without one.
+ * Done here rather than in each language: eleven catalogues had it as
+ * "failed400".
+ */
+export function withStatus(template: string, status: number | null): string {
+  if (/HTTP\s*\{status\}/.test(template)) {
+    return template
+      .replace('{status}', status === null ? '' : String(status))
+      .replace(/\s*[(（]HTTP\s*[)）]/, '')
+  }
+  return template.replace('{status}', status === null ? '' : ` (HTTP ${status})`)
+}
+
+/**
+ * What NanoGPT said, from the body of a refused request: its `error.message`
+ * (or `message`, or `detail`), else the text itself if it is short and not a
+ * page. Anything long enough to be a key is blanked, and it is trimmed to a
+ * line or two. Null when there is nothing worth showing.
+ */
+export function providerDetail(body: string): string | null {
+  let said = ''
+  try {
+    const data = JSON.parse(body) as Record<string, unknown>
+    const error = data.error
+    const pick = (value: unknown): string => (typeof value === 'string' ? value : '')
+    said =
+      (typeof error === 'object' && error !== null
+        ? pick((error as Record<string, unknown>).message)
+        : pick(error)) ||
+      pick(data.message) ||
+      pick(data.detail)
+  } catch {
+    said = /<[a-z!]/i.test(body) ? '' : body
+  }
+  const clean = said
+    .replace(/\b(sk|nano|key)[-_][A-Za-z0-9_-]{8,}/gi, '…')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '…')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (clean.length === 0) return null
+  return clean.length > 240 ? `${clean.slice(0, 239)}…` : clean
+}
+
 function build(
   kind: FailureKind,
   status: number | null,
@@ -104,10 +153,7 @@ function build(
     kind,
     // "(HTTP 503)" when there is a number, and nothing at all when there is
     // not — "The request failed (HTTP null)" helps nobody.
-    message: entry.message
-      .replace('{status}', status === null ? '' : String(status))
-      .replace(' ()', '')
-      .replace('()', ''),
+    message: withStatus(entry.message, status),
     action: ACTIONS[kind],
     actionLabel: entry.actionLabel,
   }
@@ -138,6 +184,20 @@ export function describeFailure(
   status: number | null | undefined,
   online = true,
   words: Record<FailureKind, FailureWords> = ENGLISH_FAILURES,
+  detail: string | null = null,
+): Failure {
+  const failure = classify(status, online, words)
+  // NanoGPT's reason matters where the message cannot give one: a request it
+  // refused for something about the request itself.
+  return detail && (failure.kind === 'unknown' || failure.kind === 'server')
+    ? { ...failure, detail }
+    : failure
+}
+
+function classify(
+  status: number | null | undefined,
+  online: boolean,
+  words: Record<FailureKind, FailureWords>,
 ): Failure {
   const code = typeof status === 'number' ? status : null
   if (code === null || !online) return build('offline', null, words)

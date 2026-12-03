@@ -16,6 +16,9 @@ import {
   formatModelPrice,
   houseCounts,
   MODEL_SORTS,
+  FAVOURITES_HOUSE,
+  OTHER_HOUSE,
+  SORTED_HOUSE,
   type ModelSort,
   type PickerModel,
 } from '@/lib/modelIndex'
@@ -25,9 +28,24 @@ import AssistantTrouble from '@/components/chat/AssistantTrouble.vue'
 import IconClose from '@/components/icons/IconClose.vue'
 import IconSearch from '@/components/icons/IconSearch.vue'
 import IconStar from '@/components/icons/IconStar.vue'
-import { useI18n } from '@/i18n'
+import { useI18n, type MessageKey } from '@/i18n'
 
 const { t } = useI18n()
+
+/**
+ * A group or a filter chip, as the reader reads it. Makers' names are names
+ * and stay as they are; the three markers lib/modelIndex uses for its own
+ * groups are words, and come from the reader's language.
+ */
+function houseLabel(house: string): string {
+  if (house === FAVOURITES_HOUSE) return t('model.favourites')
+  if (house === OTHER_HOUSE) return t('model.elsewhere')
+  if (house === SORTED_HOUSE) {
+    const order = MODEL_SORTS.find((option) => option.id === sort.value)
+    return order ? t(order.labelKey as MessageKey) : t('model.allModels')
+  }
+  return house
+}
 
 const props = defineProps<{
   /** Currently chosen id; '' means the fallback option, when one is offered. */
@@ -235,7 +253,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
 
         <!-- How the list is ordered, and which houses it shows. -->
         <div class="sift">
-          <div class="sorts" role="group" aria-label="Order">
+          <div class="sorts" role="group" :aria-label="t('model.order')">
             <button
               v-for="option in MODEL_SORTS"
               :key="option.id"
@@ -246,10 +264,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
               :data-testid="`model-sort-${option.id}`"
               @click="sort = option.id"
             >
-              {{ option.label }}
+              {{ t(option.labelKey as MessageKey) }}
             </button>
           </div>
-          <div class="sorts houses" role="group" aria-label="Houses">
+          <div class="sorts houses" role="group" :aria-label="t('model.houses')">
             <button
               v-for="entry in counts"
               :key="entry.house"
@@ -259,7 +277,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
               :aria-pressed="houses.includes(entry.house)"
               @click="toggleHouse(entry.house)"
             >
-              {{ entry.house }} <i>{{ entry.count }}</i>
+              {{ houseLabel(entry.house) }} <i>{{ entry.count }}</i>
             </button>
           </div>
         </div>
@@ -288,7 +306,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
 
           <template v-for="group in groups" :key="group.house">
             <p class="house">
-              <span>{{ group.house }}</span>
+              <span>{{ houseLabel(group.house) }}</span>
               <i>{{ group.models.length }}</i>
             </p>
             <div

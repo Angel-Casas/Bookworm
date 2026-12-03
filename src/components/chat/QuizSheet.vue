@@ -3,27 +3,37 @@
  * Setting up a quiz, over the conversation.
  *
  * "Quiz me" is the one opening a reader has opinions about BEFORE it runs —
- * how many, over how much of the book, and whether they want to be asked what
- * happened or why. So it is the one opening that asks first.
+ * how many, over how much of the book, in what form, about what, and how hard.
+ * So it is the one opening that asks first. Every choice is kept as a
+ * preference; the reader's own words ("only about Elizabeth") ride along with
+ * the request. The instruction actually sent is one tap away, unedited: the
+ * quiz comes back as data (lib/quiz), so the words are Bookworm's, but they
+ * are not hidden.
  *
  * The sheet covers the assistant rather than opening beside it: for the few
- * seconds this takes, setting up the quiz IS the panel's job, and a form
- * squeezed under a conversation would be a worse version of both. Every
- * control writes into the prompt shown at the bottom, and that prompt is
- * exactly what is sent — edit it and the controls stand aside.
+ * seconds this takes, setting up the quiz IS the panel's job.
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   clampQuizCount,
-  composeQuizPrompt,
+  composeQuizRequest,
   QUIZ_COUNT_MAX,
   QUIZ_COUNT_MIN,
   QUIZ_COUNTS,
-  QUIZ_KINDS,
+  QUIZ_DIFFICULTIES,
+  QUIZ_FOCUSES,
+  QUIZ_FORMATS,
+  QUIZ_NOTE_MAX,
   QUIZ_SCOPES,
+  QUIZ_TIMERS,
+  toggleFocus,
+  type QuizFocus,
   type QuizSetup,
 } from '@/lib/quiz'
 import IconClose from '@/components/icons/IconClose.vue'
+import QuizHistory from '@/components/chat/QuizHistory.vue'
+import type { QuizRecord } from '@/lib/quizHistory'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useI18n, type MessageKey } from '@/i18n'
 
 const { t } = useI18n()
@@ -34,30 +44,69 @@ const props = defineProps<{
   estimateLabel: string
   estimateOver: boolean
   busy?: boolean
+  bookId: string
+  /** The quizzes finished on this book, newest first. */
+  history: readonly QuizRecord[]
 }>()
 
 const emit = defineEmits<{
   'update:setup': [setup: QuizSetup]
   close: []
-  start: [prompt: string]
+  start: []
+  replay: [record: QuizRecord]
+  resume: [record: QuizRecord]
+  keep: [record: QuizRecord]
+  remove: [record: QuizRecord]
+  clear: []
 }>()
 
-const prompt = ref('')
-/** Once the reader edits the prompt, the controls stop rewriting it. */
-const edited = ref(false)
-const promptRef = ref<HTMLTextAreaElement | null>(null)
-const firstRef = ref<HTMLButtonElement | null>(null)
+/** A new quiz, or the ones already played on this book. */
+const view = ref<'new' | 'history'>('new')
 
-const composed = computed(() => composeQuizPrompt(props.setup))
-const spoilers = computed(() => props.setup.scope === 'whole-book')
-
+/*
+ * Once the reader has set the quiz up and paused, the start button calls once
+ * — two soft rings — so the eye finds it at the foot of the sheet (Angel,
+ * 2026-12-03). After every pause, not every click: a ring per toggle would
+ * nag.
+ */
+const calling = ref(false)
+let callTimer = 0
 watch(
-  composed,
-  (next) => {
-    if (!edited.value) prompt.value = next
+  () => JSON.stringify(props.setup),
+  () => {
+    window.clearTimeout(callTimer)
+    calling.value = false
+    callTimer = window.setTimeout(() => {
+      if (view.value === 'new' && !props.busy) calling.value = true
+    }, 700)
   },
-  { immediate: true },
 )
+onBeforeUnmount(() => window.clearTimeout(callTimer))
+
+const firstRef = ref<HTMLButtonElement | null>(null)
+/** While the quiz is being set up, Tab stays in the sheet. */
+const sheetRef = ref<HTMLElement | null>(null)
+useFocusTrap(sheetRef)
+
+const spoilers = computed(() => props.setup.scope === 'whole-book')
+const request = computed(() => composeQuizRequest(props.setup))
+const label = (key: string) => t(key as MessageKey)
+const formatHint = computed(
+  () => QUIZ_FORMATS.find((entry) => entry.id === props.setup.format)?.hintKey ?? '',
+)
+/** The quiz in one line, before it is bought. */
+const summary = computed(() => {
+  const format = QUIZ_FORMATS.find((entry) => entry.id === props.setup.format)
+  const level = QUIZ_DIFFICULTIES.find((entry) => entry.id === props.setup.difficulty)
+  const line = t('quiz.summary', {
+    count: props.setup.count,
+    format: format ? label(format.labelKey).toLowerCase() : '',
+    level: level ? label(level.labelKey).toLowerCase() : '',
+  })
+  return props.setup.timer > 0
+    ? `${line} · ${t('quiz.summaryTimed', { n: props.setup.timer })}`
+    : line
+})
 
 onMounted(() => {
   void nextTick(() => firstRef.value?.focus())
@@ -75,17 +124,13 @@ function onCountInput(event: Event): void {
   setCount(Number((event.target as HTMLInputElement).value))
 }
 
-/** Put the composed prompt back, and let the controls drive it again. */
-function resetPrompt(): void {
-  edited.value = false
-  prompt.value = composed.value
-  void nextTick(() => promptRef.value?.focus())
+function flipFocus(id: QuizFocus): void {
+  change({ focus: toggleFocus(props.setup.focus, id) })
 }
 
 function start(): void {
-  const text = prompt.value.trim()
-  if (text.length === 0 || props.busy) return
-  emit('start', text)
+  if (props.busy || view.value !== 'new') return
+  emit('start')
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -94,7 +139,6 @@ function onKeydown(event: KeyboardEvent): void {
     emit('close')
     return
   }
-  // The prompt box takes plain Enter for new lines, so starting is deliberate.
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     event.preventDefault()
     start()
@@ -104,7 +148,9 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div
+    ref="sheetRef"
     class="quiz-sheet"
+    tabindex="-1"
     role="dialog"
     aria-modal="true"
     :aria-label="t('quiz.setup')"
@@ -113,7 +159,30 @@ function onKeydown(event: KeyboardEvent): void {
   >
     <header class="quiz-head">
       <strong>{{ t('quiz.title') }}</strong>
-      <span class="lede">{{ t('quiz.lede') }}</span>
+      <span class="lede">{{ view === 'new' ? t('quiz.lede') : '' }}</span>
+      <!-- Two views of one sheet: setting up a new quiz, and the ones played. -->
+      <span class="views" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="view"
+          :aria-selected="view === 'new'"
+          data-testid="quiz-view-new"
+          @click="view = 'new'"
+        >
+          {{ t('quiz.newTab') }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="view"
+          :aria-selected="view === 'history'"
+          data-testid="quiz-view-history"
+          @click="view = 'history'"
+        >
+          {{ t('quiz.historyTab', { n: history.length }) }}
+        </button>
+      </span>
       <button
         type="button"
         class="icon-btn"
@@ -126,7 +195,17 @@ function onKeydown(event: KeyboardEvent): void {
       </button>
     </header>
 
-    <div class="quiz-body">
+    <QuizHistory
+      v-if="view === 'history'"
+      :book-id="bookId"
+      :records="history"
+      @replay="emit('replay', $event)"
+      @resume="emit('resume', $event)"
+      @keep="emit('keep', $event)"
+      @remove="emit('remove', $event)"
+      @clear="emit('clear')"
+    />
+    <div v-else class="quiz-body">
       <div class="col">
         <fieldset class="field">
           <legend>{{ t('quiz.howMany') }}</legend>
@@ -163,31 +242,62 @@ function onKeydown(event: KeyboardEvent): void {
         </fieldset>
 
         <fieldset class="field">
-          <legend>{{ t('quiz.howItRuns') }}</legend>
-          <label class="switch">
-            <input
-              type="checkbox"
-              :checked="setup.oneAtATime"
-              data-testid="quiz-one-at-a-time"
-              @change="change({ oneAtATime: ($event.target as HTMLInputElement).checked })"
-            />
-            <span>
-              <span class="switch-label">{{ t('quiz.oneAtATime') }}</span>
-              <span class="switch-hint">{{ t('quiz.oneAtATimeHint') }}</span>
-            </span>
-          </label>
-          <label class="switch">
-            <input
-              type="checkbox"
-              :checked="setup.cite"
-              data-testid="quiz-cite"
-              @change="change({ cite: ($event.target as HTMLInputElement).checked })"
-            />
-            <span>
-              <span class="switch-label">{{ t('quiz.cite') }}</span>
-              <span class="switch-hint">{{ t('quiz.citeHint') }}</span>
-            </span>
-          </label>
+          <legend>{{ t('quiz.formatTitle') }}</legend>
+          <div class="chips">
+            <button
+              v-for="option in QUIZ_FORMATS"
+              :key="option.id"
+              type="button"
+              class="chip"
+              :class="{ on: setup.format === option.id }"
+              :aria-pressed="setup.format === option.id"
+              :title="label(option.hintKey)"
+              :data-testid="`quiz-format-${option.id}`"
+              @click="change({ format: option.id })"
+            >
+              {{ label(option.labelKey) }}
+            </button>
+          </div>
+          <p class="hint">{{ label(formatHint) }}</p>
+        </fieldset>
+
+        <fieldset class="field">
+          <legend>{{ t('quiz.levelTitle') }}</legend>
+          <div class="chips">
+            <button
+              v-for="option in QUIZ_DIFFICULTIES"
+              :key="option.id"
+              type="button"
+              class="chip"
+              :class="{ on: setup.difficulty === option.id }"
+              :aria-pressed="setup.difficulty === option.id"
+              :title="label(option.hintKey)"
+              :data-testid="`quiz-level-${option.id}`"
+              @click="change({ difficulty: option.id })"
+            >
+              {{ label(option.labelKey) }}
+            </button>
+          </div>
+        </fieldset>
+
+        <fieldset class="field">
+          <legend>{{ t('quiz.timerTitle') }}</legend>
+          <div class="chips">
+            <button
+              v-for="seconds in QUIZ_TIMERS"
+              :key="seconds"
+              type="button"
+              class="chip"
+              :class="{ on: setup.timer === seconds }"
+              :aria-pressed="setup.timer === seconds"
+              :title="t('quiz.timerHint')"
+              :data-testid="`quiz-timer-${seconds}`"
+              @click="change({ timer: seconds })"
+            >
+              {{ seconds === 0 ? t('quiz.timerOff') : t('quiz.timerSeconds', { n: seconds }) }}
+            </button>
+          </div>
+          <p v-if="setup.timer > 0" class="hint">{{ t('quiz.timerHint') }}</p>
         </fieldset>
       </div>
 
@@ -205,89 +315,117 @@ function onKeydown(event: KeyboardEvent): void {
               :data-testid="`quiz-scope-${option.id}`"
               @click="change({ scope: option.id })"
             >
-              <span class="chip-label">{{ t(option.labelKey as MessageKey) }}</span>
-              <span class="chip-hint">{{ t(option.hintKey as MessageKey) }}</span>
+              <span class="chip-label">{{ label(option.labelKey) }}</span>
+              <span class="chip-hint">{{ label(option.hintKey) }}</span>
             </button>
           </div>
           <!-- Scope owns the spoiler decision here too — there is no second box. -->
           <p v-if="spoilers" class="warn" data-testid="quiz-spoiler">
-            This quiz can ask about anything in the book, including what you have not reached.
+            {{ t('quiz.spoilerWarn') }}
           </p>
         </fieldset>
 
         <fieldset class="field">
-          <legend>{{ t('quiz.whatKind') }}</legend>
-          <div class="chips stacked">
+          <legend>{{ t('quiz.focusTitle') }}</legend>
+          <div class="chips" role="group">
             <button
-              v-for="option in QUIZ_KINDS"
+              v-for="option in QUIZ_FOCUSES"
               :key="option.id"
               type="button"
-              class="chip wide"
-              :class="{ on: setup.kind === option.id }"
-              :aria-pressed="setup.kind === option.id"
-              :data-testid="`quiz-kind-${option.id}`"
-              @click="change({ kind: option.id })"
+              class="chip"
+              :class="{ on: setup.focus.includes(option.id) }"
+              :aria-pressed="setup.focus.includes(option.id)"
+              :title="label(option.hintKey)"
+              :data-testid="`quiz-focus-${option.id}`"
+              @click="flipFocus(option.id)"
             >
-              <span class="chip-label">{{ t(option.labelKey as MessageKey) }}</span>
-              <span class="chip-hint">{{ t(option.hintKey as MessageKey) }}</span>
+              {{ label(option.labelKey) }}
             </button>
           </div>
         </fieldset>
+
+        <fieldset class="field">
+          <legend>{{ t('quiz.optionsTitle') }}</legend>
+          <label class="switch">
+            <input
+              type="checkbox"
+              :checked="setup.hints"
+              data-testid="quiz-hints"
+              @change="change({ hints: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>
+              <span class="switch-label">{{ t('quiz.hints') }}</span>
+              <span class="switch-hint">{{ t('quiz.hintsHint') }}</span>
+            </span>
+          </label>
+          <label class="switch">
+            <input
+              type="checkbox"
+              :checked="setup.cite"
+              data-testid="quiz-cite"
+              @change="change({ cite: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>
+              <span class="switch-label">{{ t('quiz.cite') }}</span>
+              <span class="switch-hint">{{ t('quiz.citeHint') }}</span>
+            </span>
+          </label>
+        </fieldset>
       </div>
 
-      <fieldset class="field prompt-field">
-        <legend>
-          What gets sent
-          <button
-            v-if="edited"
-            type="button"
-            class="linky"
-            data-testid="quiz-reset"
-            @click="resetPrompt"
-          >
-            reset
-          </button>
-        </legend>
-        <textarea
-          ref="promptRef"
-          v-model="prompt"
-          rows="6"
-          :aria-label="t('quiz.instruction')"
-          data-testid="quiz-prompt"
-          @input="edited = true"
-        ></textarea>
-        <p class="hint">
-          {{ edited ? t('quiz.yours') : t('quiz.notYours') }}
-        </p>
-      </fieldset>
+      <div class="note-field">
+        <label class="note-row">
+          <span class="note-label">{{ t('quiz.noteTitle') }}</span>
+          <input
+            type="text"
+            :value="setup.note"
+            :maxlength="QUIZ_NOTE_MAX"
+            :placeholder="t('quiz.notePlaceholder')"
+            data-testid="quiz-note"
+            @change="change({ note: ($event.target as HTMLInputElement).value })"
+          />
+        </label>
+        <details class="request">
+          <summary data-testid="quiz-request-toggle">{{ t('quiz.seeRequest') }}</summary>
+          <pre data-testid="quiz-request">{{ request }}</pre>
+        </details>
+      </div>
     </div>
 
-    <footer class="quiz-foot">
+    <footer v-if="view === 'new'" class="quiz-foot">
+      <span class="summary" data-testid="quiz-summary">{{ summary }}</span>
       <span
         class="estimate"
         :class="{ over: estimateOver }"
         data-testid="quiz-estimate"
         :title="estimateOver ? t('chat.overBudget') : t('quiz.estimate')"
       >
-        {{ estimateOver ? "won't fit · " : '' }}{{ estimateLabel }}
+        {{ estimateOver ? t('chat.wontFit') : '' }}{{ estimateLabel }}
       </span>
       <button type="button" class="ghost" data-testid="quiz-cancel" @click="emit('close')">
-        Cancel
+        {{ t('quiz.cancel') }}
       </button>
       <button
         type="button"
         class="start"
-        :disabled="busy || prompt.trim().length === 0"
+        :class="{ calling }"
+        :disabled="busy"
         data-testid="quiz-start"
         @click="start"
+        @animationend="calling = false"
       >
-        Start the quiz
+        {{ t('quiz.start') }}
       </button>
     </footer>
   </div>
 </template>
 
 <style scoped>
+/* Focused only as a last resort (useFocusTrap) — a ring round the whole
+   dialog would point at nothing. */
+.quiz-sheet:focus {
+  outline: none;
+}
 .quiz-sheet {
   position: absolute;
   inset: 0;
@@ -314,6 +452,25 @@ function onKeydown(event: KeyboardEvent): void {
 .quiz-head strong {
   font-family: var(--font-display, 'Cinzel', serif);
   letter-spacing: 0.08em;
+}
+/* The two views: words that underline when chosen, like a contents page. */
+.views {
+  display: flex;
+  gap: 0.9rem;
+  margin-inline-end: 0.4rem;
+}
+.view {
+  padding: 0.1rem 0;
+  border: 0;
+  border-block-end: 1px solid transparent;
+  border-radius: 0;
+  background: none;
+  font-size: 0.6rem;
+  color: var(--text-faint);
+}
+.view[aria-selected='true'] {
+  color: var(--gold);
+  border-block-end-color: var(--gold);
 }
 .lede {
   flex: 1;
@@ -350,9 +507,9 @@ function onKeydown(event: KeyboardEvent): void {
   overflow-y: auto;
   padding: 0.8rem 0.2rem 0.2rem;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-  gap: 0.9rem 1.8rem;
+  gap: 0.6rem 1.8rem;
 }
 .col {
   display: flex;
@@ -378,12 +535,6 @@ function onKeydown(event: KeyboardEvent): void {
   text-transform: uppercase;
   color: var(--text-faint);
 }
-.prompt-field {
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
 
 .chips {
   display: flex;
@@ -407,9 +558,13 @@ function onKeydown(event: KeyboardEvent): void {
    by more than colour or the pointer looks like the answer. */
 .chip.on {
   color: var(--gold);
-  border-color: var(--gold-deep, var(--hair));
+  border-color: var(--gold);
   background: rgba(209, 146, 30, 0.09);
-  box-shadow: inset 2px 0 0 var(--gold);
+  /* Chosen: a second rule just inside the first, like a bookplate's — more
+     than colour, and no stripe down one side. */
+  box-shadow:
+    inset 0 0 0 2px var(--bg-panel),
+    inset 0 0 0 3px var(--gold-deep);
 }
 .chip.wide {
   display: flex;
@@ -467,15 +622,6 @@ function onKeydown(event: KeyboardEvent): void {
   color: var(--text-faint);
 }
 
-.prompt-field textarea {
-  width: 100%;
-  flex: 1;
-  min-height: 8rem;
-  resize: vertical;
-  font-family: var(--font-body, 'EB Garamond', Georgia, serif);
-  font-size: 0.9rem;
-  line-height: 1.5;
-}
 .hint {
   margin: 0.3rem 0 0;
   color: var(--text-faint);
@@ -509,10 +655,10 @@ function onKeydown(event: KeyboardEvent): void {
   border-top: 1px solid var(--hair-soft);
 }
 .estimate {
-  flex: 1;
+  flex: 0 1 auto;
   font-family: var(--font-mono);
-  font-size: 0.58rem;
-  letter-spacing: 0.08em;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
   color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
@@ -529,9 +675,32 @@ function onKeydown(event: KeyboardEvent): void {
   color: var(--gold);
   border-color: var(--hair-soft);
 }
+/* The one thing to do at the foot of the sheet: filled, like every other
+   "go" in the app. */
 .start {
-  color: var(--gold);
-  border-color: var(--hair);
+  color: var(--gold-ink);
+  background: var(--gold);
+  border-color: var(--gold);
+}
+.start:hover:not(:disabled) {
+  color: var(--gold-ink);
+  background: var(--gold-mid);
+}
+.start.calling {
+  animation: start-call 0.9s ease-out 2;
+}
+@keyframes start-call {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--gold) 60%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 11px color-mix(in srgb, var(--gold) 0%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .start.calling {
+    animation: none;
+  }
 }
 
 /* Detached to the side, or on a phone, there is only ever one column. */
@@ -540,5 +709,49 @@ function onKeydown(event: KeyboardEvent): void {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.9rem;
   }
+}
+
+.note-field {
+  grid-column: 1 / -1;
+}
+.note-row {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.note-label {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.note-row input {
+  flex: 1;
+  min-width: 0;
+}
+.request {
+  margin-top: 0.4rem;
+  font-size: 0.76rem;
+  color: var(--text-faint);
+}
+.request summary {
+  cursor: pointer;
+}
+.request pre {
+  margin: 0.4rem 0 0;
+  max-height: 9rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+.summary {
+  margin-right: auto;
+  font-family: var(--font-serif);
+  font-style: italic;
+  color: var(--text-dim);
 }
 </style>

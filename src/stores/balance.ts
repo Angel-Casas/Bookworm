@@ -11,7 +11,7 @@
  * comes back to constantly.
  */
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { checkBalance, NanoGptError } from '@/services/nanogpt'
 import { describeFailure, type Failure } from '@/lib/failure'
 import { failureWordsIn } from '@/i18n/bundles'
@@ -74,3 +74,7 @@ export const useBalanceStore = defineStore('balance', () => {
 
   return { usd, loading, failure, known, refresh, forget }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useBalanceStore, import.meta.hot))

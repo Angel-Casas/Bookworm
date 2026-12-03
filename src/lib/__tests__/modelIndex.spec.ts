@@ -11,7 +11,12 @@ import {
   type PickerModel,
 } from '../modelIndex'
 
-const model = (id: string, name: string, prompt: number | null = 1, completion = 2): PickerModel => ({
+const model = (
+  id: string,
+  name: string,
+  prompt: number | null = 1,
+  completion = 2,
+): PickerModel => ({
   id,
   name,
   contextLength: 128000,

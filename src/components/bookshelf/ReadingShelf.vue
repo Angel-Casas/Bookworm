@@ -23,8 +23,50 @@ import type { BookMeta } from '@/lib/types'
 import { useI18n } from '@/i18n'
 import { useLanguageStore } from '@/stores/language'
 import { useSpinesStore } from '@/stores/spines'
+import { useStatsStore } from '@/stores/stats'
+import { formatDuration } from '@/lib/format'
+import { durationWordsIn } from '@/i18n/bundles'
 
-const props = defineProps<{ books: readonly BookMeta[] }>()
+const props = defineProps<{
+  books: readonly BookMeta[]
+  /** A small library has no grid under the shelf (lib/librarySort
+   *  `isFullLibrary`), so the shelf carries each book's actions itself, and
+   *  holds back the spine painter until there is a shelf worth painting. */
+  full?: boolean
+}>()
+const emit = defineEmits<{
+  remove: [id: string]
+  toggleFinished: [id: string]
+  shelves: [id: string]
+}>()
+
+/** The book's own menu under the caption — what the card would offer. */
+const actions = ref<HTMLDetailsElement | null>(null)
+/** Mirrors the details' own state, so the menu is only in the page while open. */
+const actionsOpen = ref(false)
+function act(kind: 'remove' | 'toggleFinished' | 'shelves'): void {
+  const book = chosen.value
+  if (actions.value) actions.value.open = false
+  if (!book) return
+  if (kind === 'remove') emit('remove', book.id)
+  else if (kind === 'toggleFinished') emit('toggleFinished', book.id)
+  else emit('shelves', book.id)
+}
+/** Escape closes the menu, and leaves the shelf's own keys alone. */
+function onActionsKey(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !actions.value?.open) return
+  event.stopPropagation()
+  actions.value.open = false
+  actions.value.querySelector('summary')?.focus()
+}
+/** What the card would say about the reading, said here while there is no card. */
+const statsStore = useStatsStore()
+const chosenStats = computed(() => (chosen.value ? statsStore.statsFor(chosen.value.id) : null))
+const durationWords = computed(() => durationWordsIn(language.code))
+
+const showsPainter = computed(
+  () => props.full || (chosen.value !== undefined && spines.paintedFor(chosen.value.id) !== null),
+)
 
 const { t } = useI18n()
 const language = useLanguageStore()
@@ -234,6 +276,7 @@ watch(
   <section
     class="reading-shelf"
     data-testid="reading-shelf"
+    :data-alone="full ? undefined : ''"
     :aria-label="anyInProgress ? t('continue.eyebrow') : t('continue.shelf')"
   >
     <!-- Gilded like the bookplate under it: the words between two rules that
@@ -248,6 +291,7 @@ watch(
 
     <div class="stage" :style="{ '--book-h': `${BOOK_H}px` }">
       <button
+        v-if="books.length > 1"
         type="button"
         class="arrow prev"
         :aria-label="t('continue.previous')"
@@ -290,6 +334,7 @@ watch(
         </ul>
       </div>
       <button
+        v-if="books.length > 1"
         type="button"
         class="arrow next"
         :aria-label="t('continue.next')"
@@ -323,6 +368,15 @@ watch(
           percentLabel
         }}</span>
       </div>
+      <p v-if="!full && chosenStats" class="details" data-testid="book-stats">
+        {{
+          t('card.read', {
+            duration: formatDuration(chosenStats.readingSeconds, language.code, durationWords),
+          })
+        }}
+        ·
+        {{ t('card.pageTurns', { count: chosenStats.pageTurns }) }}
+      </p>
       <RouterLink
         class="open"
         :data-testid="inProgress ? 'continue-reading' : 'shelf-open'"
@@ -330,7 +384,41 @@ watch(
       >
         {{ chosen.lastOpenedAt != null ? t('continue.resume') : t('continue.start') }}
       </RouterLink>
-      <SpinePainter :book="chosen" :shelf="books" />
+      <!-- With no grid below, the card's actions live here. -->
+      <details
+        v-if="!full"
+        ref="actions"
+        class="book-actions"
+        data-testid="shelf-actions"
+        @keydown="onActionsKey"
+        @toggle="actionsOpen = ($event.target as HTMLDetailsElement).open"
+      >
+        <summary :aria-label="t('continue.actions', { title: chosen.title })">
+          <span aria-hidden="true">⋯</span>
+        </summary>
+        <div v-if="actionsOpen" class="actions-menu">
+          <button
+            type="button"
+            data-testid="shelf-book-toggle-finished"
+            :aria-pressed="chosen.finishedAt != null"
+            @click="act('toggleFinished')"
+          >
+            {{ t('card.finished') }}
+          </button>
+          <button type="button" data-testid="shelf-book-shelves" @click="act('shelves')">
+            {{ t('card.shelves') }}
+          </button>
+          <button
+            type="button"
+            class="danger"
+            data-testid="shelf-book-remove"
+            @click="act('remove')"
+          >
+            {{ t('card.remove') }}
+          </button>
+        </div>
+      </details>
+      <SpinePainter v-if="showsPainter" :book="chosen" :shelf="books" />
     </div>
   </section>
 </template>
@@ -545,6 +633,78 @@ watch(
 .open:focus-visible {
   background: var(--gold);
   color: var(--gold-ink);
+}
+.details {
+  margin: 0 0 0.9rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+.book-actions {
+  display: inline-block;
+  position: relative;
+  margin-left: 0.5rem;
+  vertical-align: middle;
+}
+.book-actions summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border: 1px solid var(--hair);
+  border-radius: 2px;
+  color: var(--text-dim);
+  font-size: 1.1rem;
+  line-height: 1;
+}
+.book-actions summary::-webkit-details-marker {
+  display: none;
+}
+.book-actions summary:hover,
+.book-actions summary:focus-visible,
+.book-actions[open] summary {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.actions-menu {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 0.35rem);
+  inset-inline-end: 0;
+  max-width: calc(100vw - 2rem);
+  display: flex;
+  flex-direction: column;
+  min-width: 10rem;
+  padding: 0.3rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--hair);
+  border-radius: 3px;
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.actions-menu button {
+  background: none;
+  border: 0;
+  padding: 0.5rem 0.7rem;
+  text-align: left;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.actions-menu button:hover,
+.actions-menu button:focus-visible {
+  background: var(--bg-raise);
+}
+.actions-menu button[aria-pressed='true'] {
+  color: var(--gold);
+}
+.actions-menu .danger {
+  color: #e08a7a;
 }
 
 @media (prefers-reduced-motion: reduce) {

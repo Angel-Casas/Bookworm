@@ -1,6 +1,6 @@
 /** Bookmarks and highlights per book, persisted in IndexedDB. */
 import { ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { generateId } from '@/lib/id'
 import { addAnnotation, deleteAnnotation, listAnnotationsForBook } from '@/services/db'
 import type { Annotation, AnnotationType } from '@/lib/types'
@@ -33,10 +33,11 @@ export const useAnnotationsStore = defineStore('annotations', () => {
     label: string,
     text: string | null,
     color: string | null = null,
-  ): Promise<void> {
+    extra: Pick<Annotation, 'quiz'> = {},
+  ): Promise<string | null> {
     // One bookmark per position: adding where one exists is a no-op (the UI
     // offers a toggle instead).
-    if (type === 'bookmark' && findBookmark(bookId, position)) return
+    if (type === 'bookmark' && findBookmark(bookId, position)) return null
     const annotation: Annotation = {
       id: generateId(),
       bookId,
@@ -45,10 +46,14 @@ export const useAnnotationsStore = defineStore('annotations', () => {
       label,
       text,
       color,
+      // A plain copy: what is kept comes out of reactive state, and IndexedDB
+      // cannot store a proxy.
+      ...(extra.quiz ? { quiz: JSON.parse(JSON.stringify(extra.quiz)) } : {}),
       createdAt: Date.now(),
     }
     await addAnnotation(annotation)
     byBook.value = { ...byBook.value, [bookId]: [...annotationsFor(bookId), annotation] }
+    return annotation.id
   }
 
   function findBookmark(bookId: string, position: string): Annotation | null {
@@ -88,3 +93,7 @@ export const useAnnotationsStore = defineStore('annotations', () => {
 
   return { byBook, lastRemovedId, annotationsFor, findBookmark, load, add, recolor, remove }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useAnnotationsStore, import.meta.hot))

@@ -1,46 +1,64 @@
 <script setup lang="ts">
+import { isTextEntryTarget } from '@/lib/keyboard'
+import { shortcutFor } from '@/lib/shortcuts'
+import { useTourStore } from '@/stores/tour'
+import { useReadAloudStore } from '@/stores/readAloud'
+import { useCastStore } from '@/stores/cast'
+import type { SpeechSource } from '@/lib/speech'
+import ReadAloudBar from '@/components/reader/ReadAloudBar.vue'
+import IconVoice from '@/components/icons/IconVoice.vue'
+import { saveFile } from '@/services/download'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { cfiWithinRange } from '@/lib/annotationSort'
 import { formatPageCount, readingProgress, type PageCount } from '@/lib/pagination'
 import { formatUsd } from '@/lib/cost'
 import { useLanguageStore } from '@/stores/language'
-import { shiftIntoView } from '@/lib/popover'
 import { getBookFile, getBookMeta } from '@/services/db'
-import { debounce } from '@/services/debounce'
+import { useReadingSession } from '@/composables/useReadingSession'
+import type { ReadThrough } from '@/lib/scopeCut'
 import { useLibraryStore } from '@/stores/library'
 import { useSpendStore } from '@/stores/spend'
-import {
-  FONT_SIZE_MAX,
-  FONT_SIZE_MIN,
-  FONT_SIZE_STEP,
-  useUiStore,
-  type ReaderFont,
-} from '@/stores/ui'
+import { useUiStore } from '@/stores/ui'
+import ReturnCard from '@/components/reader/ReturnCard.vue'
 import EpubReader from '@/components/reader/EpubReader.vue'
 import PdfReader from '@/components/reader/PdfReader.vue'
 import AnnotationsPanel from '@/components/reader/AnnotationsPanel.vue'
 import WordLookup from '@/components/reader/WordLookup.vue'
+import PageRail from '@/components/reader/PageRail.vue'
 import PageDogEar from '@/components/reader/PageDogEar.vue'
 import SearchPanel from '@/components/reader/SearchPanel.vue'
 import ChatOverlay from '@/components/chat/ChatOverlay.vue'
+import { useQuizStore } from '@/stores/quiz'
+import type { KeptQuiz } from '@/lib/quizPlay'
 import IconLamp from '@/components/icons/IconLamp.vue'
 import IconClose from '@/components/icons/IconClose.vue'
+import IconTranslate from '@/components/icons/IconTranslate.vue'
+import CiteMenu from '@/components/reader/CiteMenu.vue'
+import {
+  citePassage,
+  withDetails,
+  yearOf,
+  type Citation,
+  type CitationDetails,
+  type CitationStyle,
+  type SourceDetails,
+} from '@/lib/cite'
 import IconFocus from '@/components/icons/IconFocus.vue'
 import IconInkwell from '@/components/icons/IconInkwell.vue'
 import IconDaylight from '@/components/icons/IconDaylight.vue'
 import IconSpread from '@/components/icons/IconSpread.vue'
-import IconType from '@/components/icons/IconType.vue'
+import TypeMenu from '@/components/reader/TypeMenu.vue'
 import IconRibbon from '@/components/icons/IconRibbon.vue'
 import IconSearch from '@/components/icons/IconSearch.vue'
 import IconGloss from '@/components/icons/IconGloss.vue'
 import { lookupTerm } from '@/lib/lookup'
+import { translatablePassage } from '@/lib/translate'
 import { buildMarksMarkdown, marksFilename } from '@/lib/marksExport'
-import { useI18n, type MessageKey } from '@/i18n'
+import { useI18n } from '@/i18n'
 import { marksWordsIn } from '@/i18n/bundles'
 import { useLookupStore } from '@/stores/lookup'
 import { useAnnotationsStore } from '@/stores/annotations'
-import { useStatsStore } from '@/stores/stats'
 import { HIGHLIGHT_COLORS } from '@/lib/highlight'
 import type { Annotation, BookMeta } from '@/lib/types'
 
@@ -60,13 +78,15 @@ let arrivalPending = false
 const library = useLibraryStore()
 const language = useLanguageStore()
 const spend = useSpendStore()
+const tour = useTourStore()
 const ui = useUiStore()
 const annotations = useAnnotationsStore()
-const statsStore = useStatsStore()
 const lookup = useLookupStore()
 const { t } = useI18n()
 const book = ref<BookMeta | null>(null)
 const blob = ref<Blob | null>(null)
+const previousVisitAt = ref<number | null>(null)
+const quizStore = useQuizStore()
 const notFound = ref(false)
 const lastSelection = ref<string | null>(null)
 const selectionPosition = ref<string | null>(null)
@@ -89,82 +109,147 @@ function toggleSidePanel(which: SidePanel): void {
   if (sidePanel.value === 'lookup' && which !== 'lookup') lookup.close()
   sidePanel.value = sidePanel.value === which ? null : which
 }
-const typeMenuOpen = ref(false)
-const typeWrap = ref<HTMLDivElement | null>(null)
-const typeMenu = ref<HTMLDivElement | null>(null)
-/** How far the type menu has to slide to stay on screen. It hangs from its own
- *  button — a menu that opens somewhere else has to be hunted for — and moves
- *  only as far as the edge forces it. */
-const typeShift = ref(0)
-
-function toggleTypeMenu(): void {
-  typeMenuOpen.value = !typeMenuOpen.value
-  if (!typeMenuOpen.value) return
-  typeShift.value = 0
-  void nextTick(() => {
-    const box = typeMenu.value?.getBoundingClientRect()
-    if (box) typeShift.value = shiftIntoView(box, window.innerWidth)
-  })
-}
-
-const READER_FONTS: readonly { id: ReaderFont; labelKey: MessageKey }[] = [
-  { id: 'book', labelKey: 'reader.fontBook' },
-  { id: 'serif', labelKey: 'reader.fontSerif' },
-  { id: 'sans', labelKey: 'reader.fontSans' },
-] as const
+const typeMenuRef = ref<{ open: boolean; close: () => void } | null>(null)
 const readerRef = ref<{
   goToPosition: (position: string) => void
   goToMatch: (position: string, term: string) => Promise<void>
+  goToPassage: (position: string, quote: string, claim?: string) => Promise<void>
   next: () => void
   previous: () => void
   refit: () => void
+  speechSource: () => SpeechSource | null | Promise<SpeechSource | null>
+  citationDetails: (position: string) => Promise<SourceDetails>
 } | null>(null)
-const chatRef = ref<{ openPanel: () => void } | null>(null)
 
 /**
- * Where the reader is, written to the shelf's copy of the book.
- *
- * Position and progress are saved TOGETHER, from whichever of the two changed,
- * because they arrive at different moments: the position on every relocation,
- * the progress only once the book's pages have been counted (which can be
- * seconds later, or never for a book still paginating). Progress is only ever
- * replaced by a known one — an unknown count must not erase the percentage the
- * shelf is already showing.
+ * A passage, copied as a citation (lib/cite): the book's own title and author
+ * as the shelf shows them, its publisher and date and the place from the open
+ * reader. For the passage just chosen, and for a highlight in the marks panel.
  */
-const saveProgress = debounce(() => {
+async function citeAs(
+  style: CitationStyle,
+  passage: string,
+  position: string,
+): Promise<Citation | null> {
+  if (!book.value || !readerRef.value) return null
+  const details = await readerRef.value.citationDetails(position)
+  return citePassage(
+    style,
+    withDetails(
+      {
+        title: book.value.title,
+        author: book.value.author,
+        publisher: details.publisher,
+        published: details.published,
+      },
+      book.value.citation,
+    ),
+    details.place,
+    passage,
+  )
+}
+
+/** The book's publisher, year and edition as they are cited now, for the form. */
+async function citeDetails(): Promise<CitationDetails> {
+  const position = currentPosition.value
+  const file =
+    readerRef.value && position !== null
+      ? await readerRef.value.citationDetails(position)
+      : { publisher: null, published: null }
+  const cited = withDetails(
+    { title: '', author: null, publisher: file.publisher, published: file.published },
+    book.value?.citation,
+  )
+  return {
+    publisher: cited.publisher,
+    year: book.value?.citation?.year ?? yearOf(cited.published),
+    edition: cited.edition ?? null,
+  }
+}
+/** What the reader filled in, kept with the book (and its backups). */
+async function saveCiteDetails(details: CitationDetails): Promise<void> {
   if (!book.value) return
-  const position = currentPosition.value ?? book.value.position ?? null
-  const progress = readingProgress(pageCount.value) ?? book.value.progress ?? null
-  if (position === book.value.position && progress === book.value.progress) return
-  // Through the store, not straight to the database: the shelf holds the same
-  // record and the two must not save over each other (see patchBook).
-  void library.saveReadingState(props.id, position, progress).then((updated) => {
-    if (updated) book.value = updated
-  })
-}, 500)
+  const updated = await library.patchBook(book.value.id, { citation: details })
+  if (updated) book.value = updated
+}
+function citeSelection(style: CitationStyle): Promise<Citation | null> {
+  const passage = lastSelection.value
+  const position = selectionPosition.value ?? currentPosition.value
+  return passage && position !== null ? citeAs(style, passage, position) : Promise.resolve(null)
+}
 
-// Reading-session tracking. Deltas are flushed periodically, on unmount and on
-// pagehide: a write started during page unload can be dropped by the browser,
-// so the periodic flush keeps losses to at most one interval.
-const STATS_FLUSH_INTERVAL_MS = 30_000
-let lastFlushAt = Date.now()
-let sessionTurns = 0
+/* ————— reading aloud (FEAT-10) ————— */
+const readAloud = useReadAloudStore()
+const cast = useCastStore()
+async function toggleReadAloud(): Promise<void> {
+  if (readAloud.status !== 'idle') {
+    readAloud.stop()
+    return
+  }
+  const source = await readerRef.value?.speechSource()
+  if (source) await readAloud.start(source, language.code)
+}
+/**
+ * The reader turned the page or jumped somewhere themselves: the voice starts
+ * again from there, rather than dragging them back to where it had got to.
+ */
+let restartTimer = 0
+function onTurned(): void {
+  if (readAloud.status === 'idle') return
+  const wasPlaying = readAloud.status === 'playing'
+  readAloud.stop()
+  if (!wasPlaying) return
+  window.clearTimeout(restartTimer)
+  // After the page has settled where it was sent.
+  restartTimer = window.setTimeout(() => void toggleReadAloud(), 450)
+}
+onBeforeUnmount(() => {
+  window.clearTimeout(restartTimer)
+  readAloud.stop()
+  readAloud.problem = null
+})
+const chatRef = ref<{
+  openPanel: () => void
+  returnRecap: boolean
+  awayFor: string
+  recapPrice: string
+  askRecap: () => Promise<void>
+} | null>(null)
+
+/**
+ * The card for a reader back after a week (FEAT-01): over the top of the
+ * page until they press it, close it, open the assistant themselves or go
+ * into focus mode. Once gone it stays gone for this visit.
+ */
+const returnDismissed = ref(false)
+const showReturnCard = computed(
+  () =>
+    !returnDismissed.value &&
+    chatRef.value?.returnRecap === true &&
+    !ui.chatOpen &&
+    !ui.focusMode &&
+    tour.active === false,
+)
+function askReturnRecap(): void {
+  returnDismissed.value = true
+  void chatRef.value?.askRecap()
+}
+watch(
+  () => ui.chatOpen || ui.focusMode,
+  (away) => {
+    if (away && chatRef.value?.returnRecap === true) returnDismissed.value = true
+  },
+)
+
+// Saving the place and counting the reading time (composables/useReadingSession).
+const session = useReadingSession({
+  bookId: () => props.id,
+  book,
+  // Getters: the page count is declared further down.
+  position: () => currentPosition.value,
+  pageCount: () => pageCount.value,
+})
 let firstPositionSeen = false
-
-function flushSession(): void {
-  const now = Date.now()
-  const seconds = Math.round((now - lastFlushAt) / 1000)
-  const turns = sessionTurns
-  lastFlushAt = now
-  sessionTurns = 0
-  if (seconds > 0 || turns > 0) void statsStore.addSession(props.id, seconds, turns)
-}
-
-const statsInterval = setInterval(flushSession, STATS_FLUSH_INTERVAL_MS)
-
-function onPageHide(): void {
-  flushSession()
-}
 
 function onPositionChange(position: string): void {
   // A relocation is not always a MOVE: epub.js re-reports the same position
@@ -183,9 +268,9 @@ function onPositionChange(position: string): void {
       const at = openAt.value
       if (term && at) void readerRef.value?.goToMatch(at, term)
     }
-  } else if (moved) sessionTurns += 1
+  } else if (moved) session.countTurn()
   currentPosition.value = position
-  saveProgress()
+  session.saveProgress()
   // The highlight editor is anchored to pixels, so it goes on ANY relocation —
   // a re-flow slides the words out from under it just as surely as a page turn.
   editingHl.value = null
@@ -242,6 +327,13 @@ function onSelection(text: string, position: string, context = ''): void {
  * away when the reader taps the page, not when the card is closed.
  */
 const lookupWord = computed(() => (inkPending.value ? lookupTerm(lastSelection.value ?? '') : null))
+/** A passage not in the reader's language, to offer in it (FEAT-11). Never
+ *  both: a word gets the gloss, a passage the translation. */
+const translatable = computed(() =>
+  inkPending.value && !lookupWord.value
+    ? translatablePassage(lastSelection.value ?? '', language.code)
+    : null,
+)
 
 /**
  * Ask what a word means. Nothing is spent until this is pressed: a selection
@@ -262,6 +354,20 @@ function askMeaning(): void {
   )
 }
 
+/** Put the chosen passage into the reader's language — spent only on the press. */
+function askTranslation(): void {
+  const passage = translatable.value
+  if (!passage || !book.value) return
+  sidePanel.value = 'lookup'
+  dropInk()
+  void lookup.translate(
+    book.value.id,
+    { title: book.value.title, author: book.value.author },
+    passage,
+    book.value.modelId ?? null,
+  )
+}
+
 function closeLookup(): void {
   lookup.close()
   if (sidePanel.value === 'lookup') sidePanel.value = null
@@ -271,7 +377,7 @@ function closeLookup(): void {
  * A fair copy of this book's marks, as a markdown file.
  *
  * The shaping is pure (src/lib/marksExport.ts); what is left here is the
- * browser's only way to hand a file to somebody — an anchor, clicked.
+ * file handed over by services/download (a download, or the share sheet on iOS).
  */
 function saveMarks(): void {
   if (!book.value) return
@@ -282,12 +388,10 @@ function saveMarks(): void {
     language.code,
     marksWordsIn(language.code),
   )
-  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = marksFilename(book.value.title)
-  anchor.click()
-  URL.revokeObjectURL(url)
+  void saveFile(
+    new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
+    marksFilename(book.value.title),
+  )
 }
 
 /** From a gloss into a conversation, carrying the sentence with it. */
@@ -441,12 +545,14 @@ const layoutIcon = computed<'single' | 'double' | 'scroll'>(() => {
 
 const pageCount = ref<PageCount | null>(null)
 const pageCountLabel = computed(() => formatPageCount(pageCount.value))
+/** How far through, for the hairline under the rail (DES-16); null until counted. */
+const readFraction = computed(() => readingProgress(pageCount.value))
 
 function onPageMetrics(current: number, total: number): void {
   pageCount.value = { current, total }
   // The count often lands after the position it belongs to, so the progress is
   // saved from here as well as from the relocation.
-  saveProgress()
+  session.saveProgress()
 }
 
 /** CFI span currently on screen (EPUB only), refreshed on every relocation. */
@@ -591,24 +697,32 @@ async function removeEditingHl(): Promise<void> {
 
 function onDocumentClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
-  if (typeMenuOpen.value && !typeWrap.value?.contains(event.target as Node)) {
-    typeMenuOpen.value = false
-  }
   // The click/mouseup that OPENED a popover also reaches the document; don't
   // let it close what it just opened.
   if (editingHl.value && Date.now() - editorOpenedAt >= 200 && !target?.closest('.hl-editor')) {
     editingHl.value = null
   }
-  if (inkShowing.value && Date.now() - inkOpenedAt >= 250 && !target?.closest('.ink-wrap')) {
+  // The Cite menu belongs to the passage as much as the ink does: pressing it
+  // must not put the passage away and take the menu with it.
+  if (
+    inkShowing.value &&
+    Date.now() - inkOpenedAt >= 250 &&
+    !target?.closest('.ink-wrap, .cite-menu')
+  ) {
     dropInk()
   }
 }
 
 function onDocumentKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape') {
+    onShortcut(event)
+    return
+  }
   // Esc peels back one layer at a time: popovers first, then focus mode.
-  if (typeMenuOpen.value) {
-    typeMenuOpen.value = false
+  if (showReturnCard.value) {
+    returnDismissed.value = true
+  } else if (typeMenuRef.value?.open) {
+    typeMenuRef.value.close()
   } else if (editingHl.value || inkShowing.value) {
     editingHl.value = null
     dropInk()
@@ -619,9 +733,51 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   }
 }
 
-function onJumpTo(position: string): void {
-  readerRef.value?.goToPosition(position)
+/**
+ * The reader's single keys (FEAT-02, lib/shortcuts): C the assistant, B a
+ * bookmark, N notes and marks, / search, F focus. Not while typing, not under
+ * an overlay or the tour — a key there belongs to what is in front.
+ */
+function onShortcut(event: KeyboardEvent): void {
+  if (event.defaultPrevented || ui.overlay !== null || tour.active) return
+  if (isTextEntryTarget(event.target)) return
+  const action = shortcutFor(event, 'reader')
+  if (action === null || action === 'help') return
+  event.preventDefault()
+  if (action === 'assistant') {
+    if (ui.focusMode) ui.exitFocus()
+    ui.setChatOpen(!ui.chatOpen)
+  } else if (action === 'bookmark') void toggleBookmark()
+  else if (action === 'notes') toggleSidePanel('annotations')
+  else if (action === 'searchBook') toggleSidePanel('search')
+  else if (action === 'focus') toggleFocus()
+  else if (action === 'readAloud' && readAloud.supported) void toggleReadAloud()
 }
+
+/**
+ * A jump — from a citation, a mark, the contents — changes the page with no
+ * movement of the reader's own; a gold sweep along the top of the page says
+ * "you were taken here" (DES-22). Counted, so each jump plays it afresh.
+ */
+const jumpCue = ref(0)
+
+function onJumpTo(position: string, quote?: string | null, claim?: string | null): void {
+  // From a quiz answer or a citation: the passage itself is lit, found on the
+  // device by the words quoted, or by the claim the citation follows.
+  if (quote || claim) void readerRef.value?.goToPassage(position, quote ?? '', claim ?? undefined)
+  else readerRef.value?.goToPosition(position)
+  jumpCue.value += 1
+}
+
+/** "Open the book there", from a flashcard under review (ReviewOverlay). */
+watch(
+  () => ui.jumpRequest,
+  (request) => {
+    if (!request || !book.value || request.bookId !== book.value.id) return
+    ui.jumpRequest = null
+    onJumpTo(request.position, request.quote)
+  },
+)
 
 function onAskAbout(text: string, position: string): void {
   // Bring the book to the passage first, so the reader has it in front of
@@ -629,6 +785,14 @@ function onAskAbout(text: string, position: string): void {
   readerRef.value?.goToPosition(position)
   lastSelection.value = text
   sidePanel.value = null
+  chatRef.value?.openPanel()
+}
+
+/** Play a kept quiz again, in the assistant panel. */
+function onReplayQuiz(kept: KeptQuiz): void {
+  if (!book.value) return
+  sidePanel.value = null
+  quizStore.replay(book.value.id, kept, book.value.modelId ?? null)
   chatRef.value?.openPanel()
 }
 
@@ -644,6 +808,42 @@ async function onModelChange(modelId: string | null): Promise<void> {
 
 function onSectionChange(index: number): void {
   currentSectionIndex.value = index
+  rememberVisit(index)
+}
+
+/**
+ * How far into the current chapter the reader has had on screen, for cutting
+ * "so far" (lib/scopeCut). The FURTHEST point, not the latest: opening the
+ * assistant shrinks the page and re-flows it — ten paragraphs on screen became
+ * three — and what was read before the page shrank was still read. A new
+ * chapter starts again from where its first page ends.
+ */
+const readThrough = ref<ReadThrough | null>(null)
+function onReadThrough(place: ReadThrough): void {
+  const previous = readThrough.value
+  readThrough.value =
+    previous !== null && previous.sectionIndex === place.sectionIndex
+      ? { sectionIndex: place.sectionIndex, chars: Math.max(previous.chars, place.chars) }
+      : place
+  rememberVisit(place.sectionIndex)
+  // The end of a chapter, for the cast list if it is on (FEAT-07).
+  if (book.value && blob.value) void cast.noteReadThrough(book.value, blob.value, place)
+}
+
+/**
+ * Note a section the reader has opened. Written only the first time, so a
+ * book read straight through costs one small write per chapter.
+ */
+function rememberVisit(index: number): void {
+  const current = book.value
+  if (!current || current.format !== 'epub') return
+  const visited = current.visitedSections ?? []
+  if (visited.includes(index)) return
+  const next = [...visited, index].sort((a, b) => a - b)
+  book.value = { ...current, visitedSections: next }
+  void library.patchBook(props.id, { visitedSections: next }).catch((error: unknown) => {
+    console.warn('[bookworm] could not note a visited section', error)
+  })
 }
 
 onMounted(() => {
@@ -656,39 +856,43 @@ onMounted(async () => {
   void spend.load()
   void annotations.load(props.id)
   arrivalPending = openAt.value !== null && openFor.value !== null
-  const [meta, file] = await Promise.all([getBookMeta(props.id), getBookFile(props.id)])
-  if (!meta || !file) {
+  const [stored, file] = await Promise.all([getBookMeta(props.id), getBookFile(props.id)])
+  if (!stored || !file) {
     notFound.value = true
     return
   }
+  // The page this book was left on, if the tab closed before it was saved.
+  const rescued = await library.rescuePlace(stored)
+  const meta = rescued?.id === props.id ? rescued : stored
   book.value = meta
   blob.value = file
+  // Before it is stamped over: how long the reader has been away decides
+  // whether the assistant leads with "Where was I?" (lib/openings).
+  previousVisitAt.value = meta.lastOpenedAt
   // markOpened returns the stamped record; taking it back keeps this view's
   // copy current so the next save does not write the old stamp over it.
   const opened = await library.markOpened(props.id)
   if (opened) book.value = opened
 })
 
-window.addEventListener('pagehide', onPageHide)
 document.addEventListener('click', onDocumentClick)
 document.addEventListener('keydown', onDocumentKeydown)
 onBeforeUnmount(() => {
-  window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('click', onDocumentClick)
   document.removeEventListener('keydown', onDocumentKeydown)
   // Leaving the reader always restores the chrome.
   ui.exitFocus()
   phoneMedia?.removeEventListener('change', onPhoneChange)
-  clearInterval(statsInterval)
-  saveProgress.flush()
-  flushSession()
 })
 </script>
 
 <template>
   <section
     class="reader"
-    :class="{ focus: ui.focusMode, 'chrome-hidden': !ui.chromeVisible }"
+    :class="{
+      focus: ui.focusMode,
+      'chrome-hidden': !ui.chromeVisible,
+    }"
     data-testid="reader-root"
   >
     <p v-if="notFound">
@@ -702,7 +906,7 @@ onBeforeUnmount(() => {
       <header
         v-show="headerVisible"
         class="reader-header"
-        :class="{ peek: headerPeek }"
+        :class="{ peek: headerPeek, 'ink-open': inkShowing, 'passage-chosen': inkPending }"
         :inert="chatOwnsScreen"
       >
         <!-- EPUB only: a PDF's pages are baked, one per sheet. On a phone this
@@ -724,73 +928,10 @@ onBeforeUnmount(() => {
             <IconSpread mode="scroll" class="pt-icon" :class="{ off: layoutIcon !== 'scroll' }" />
           </span>
         </button>
-        <div v-if="book.format === 'epub'" ref="typeWrap" class="type-wrap">
-          <button
-            type="button"
-            class="page-theme-btn"
-            data-testid="type-toggle"
-            aria-haspopup="menu"
-            :aria-expanded="typeMenuOpen"
-            :aria-label="t('reader.type')"
-            :title="t('reader.type')"
-            @click="toggleTypeMenu"
-          >
-            <IconType class="ctl-fixed" aria-hidden="true" />
-          </button>
-          <Transition name="pop-fade">
-            <div
-              v-if="typeMenuOpen"
-              ref="typeMenu"
-              class="type-menu"
-              role="menu"
-              :aria-label="t('reader.typeSettings')"
-              :style="{ transform: `translateX(${typeShift}px)` }"
-            >
-              <div class="type-row">
-                <span class="type-label">{{ t('reader.size') }}</span>
-                <button
-                  type="button"
-                  class="type-step"
-                  data-testid="font-smaller"
-                  :aria-label="t('reader.smaller')"
-                  :disabled="ui.fontSize <= FONT_SIZE_MIN"
-                  @click="ui.adjustFontSize(-FONT_SIZE_STEP)"
-                >
-                  A−
-                </button>
-                <span class="type-value" data-testid="font-size-label">{{ ui.fontSize }}%</span>
-                <button
-                  type="button"
-                  class="type-step"
-                  data-testid="font-larger"
-                  :aria-label="t('reader.larger')"
-                  :disabled="ui.fontSize >= FONT_SIZE_MAX"
-                  @click="ui.adjustFontSize(FONT_SIZE_STEP)"
-                >
-                  A+
-                </button>
-              </div>
-              <div class="type-row">
-                <span class="type-label">{{ t('reader.font') }}</span>
-                <button
-                  v-for="font in READER_FONTS"
-                  :key="font.id"
-                  type="button"
-                  class="type-font"
-                  :class="{ active: ui.fontFamily === font.id }"
-                  :aria-pressed="ui.fontFamily === font.id"
-                  :data-testid="`font-${font.id}`"
-                  @click="ui.setFontFamily(font.id)"
-                >
-                  {{ t(font.labelKey) }}
-                </button>
-              </div>
-            </div>
-          </Transition>
-        </div>
+        <TypeMenu v-if="book.format === 'epub'" ref="typeMenuRef" />
         <button
           type="button"
-          class="page-theme-btn"
+          class="page-theme-btn passage-idle"
           data-testid="focus-toggle"
           :aria-pressed="ui.focusMode"
           :aria-label="ui.focusMode ? t('reader.focusLeave') : t('reader.focusEnter')"
@@ -800,8 +941,24 @@ onBeforeUnmount(() => {
           <IconFocus class="ctl-fixed" aria-hidden="true" />
         </button>
         <button
+          v-if="readAloud.supported"
           type="button"
-          class="page-theme-btn"
+          class="page-theme-btn read-aloud-btn"
+          data-testid="read-aloud"
+          :aria-pressed="readAloud.status !== 'idle'"
+          :aria-label="readAloud.status === 'idle' ? t('reader.readAloud') : t('readAloud.stop')"
+          :title="readAloud.status === 'idle' ? t('reader.readAloud') : t('readAloud.stop')"
+          @click="toggleReadAloud"
+        >
+          <IconVoice
+            class="ctl-fixed"
+            :speaking="readAloud.status === 'playing'"
+            aria-hidden="true"
+          />
+        </button>
+        <button
+          type="button"
+          class="page-theme-btn passage-idle"
           data-testid="page-theme-toggle"
           :aria-pressed="ui.pageTheme === 'dark'"
           :aria-label="ui.pageTheme === 'dark' ? t('reader.pageLight') : t('reader.pageDark')"
@@ -829,6 +986,29 @@ onBeforeUnmount(() => {
           >
             <IconGloss class="ctl-fixed" aria-hidden="true" />
           </button>
+        </Transition>
+        <Transition name="pop-fade">
+          <button
+            v-if="translatable"
+            type="button"
+            class="page-theme-btn"
+            data-testid="translate-passage"
+            :aria-label="t('reader.translate')"
+            :title="t('reader.translate')"
+            @click="askTranslation"
+          >
+            <IconTranslate class="ctl-fixed" aria-hidden="true" />
+          </button>
+        </Transition>
+        <!-- And a passage just chosen can leave the book with its source:
+             copied as a citation, in the style the reader picks. -->
+        <Transition name="pop-fade">
+          <CiteMenu
+            v-if="inkPending && lastSelection"
+            :make="citeSelection"
+            :load-details="citeDetails"
+            :save-details="saveCiteDetails"
+          />
         </Transition>
         <!-- The ink: one well in the colour last used, which OPENS SIDEWAYS
              into the whole palette when a passage is waiting or the reader
@@ -905,12 +1085,23 @@ onBeforeUnmount(() => {
       </header>
       <!-- Book and assistant share this box: a column when the assistant is a
            drawer, a row when it is detached to the side. -->
-      <div class="reader-body" :class="`chat-${ui.chatDock}`">
+      <div
+        class="reader-body"
+        :class="[`chat-${ui.chatDock}`, { 'reading-aloud': readAloud.status !== 'idle' }]"
+      >
         <div
           class="reader-stage"
-          :class="{ 'page-narrowed': pageNarrowed }"
+          :class="{ 'page-narrowed': pageNarrowed, 'reading-aloud': readAloud.status !== 'idle' }"
           :inert="chatOwnsScreen"
         >
+          <ReadAloudBar v-if="readAloud.status !== 'idle' || readAloud.problem" />
+          <ReturnCard
+            v-if="showReturnCard && chatRef"
+            :when="chatRef.awayFor"
+            :price="chatRef.recapPrice"
+            @ask="askReturnRecap"
+            @dismiss="returnDismissed = true"
+          />
           <EpubReader
             v-if="book.format === 'epub'"
             ref="readerRef"
@@ -924,6 +1115,7 @@ onBeforeUnmount(() => {
             :spread="ui.spread"
             :flow="onPhone ? ui.flow : 'paged'"
             @position-change="onPositionChange"
+            @turned="onTurned"
             @selection="onSelection"
             @section-change="onSectionChange"
             @highlight-click="onHighlightClick"
@@ -931,6 +1123,7 @@ onBeforeUnmount(() => {
             @swipe="onSwipe"
             @range-change="onRangeChange"
             @page-metrics="onPageMetrics"
+            @read-through="onReadThrough"
           />
           <PdfReader
             v-else
@@ -940,6 +1133,7 @@ onBeforeUnmount(() => {
             :highlights="bookHighlights"
             :page-theme="ui.pageTheme"
             @position-change="onPositionChange"
+            @turned="onTurned"
             @selection="onSelection"
             @section-change="onSectionChange"
             @highlight-click="onHighlightClick"
@@ -974,18 +1168,16 @@ onBeforeUnmount(() => {
              Quiet enough to ignore while reading, and it costs no height —
              the rail was already there to hang the lamp in. -->
           <Transition name="chrome-fade">
-            <div v-show="ui.chromeVisible" class="page-rail">
-              <span class="rail-title" :title="book.title">{{ book.title }}</span>
-              <p class="rail-line">
-                <span v-show="pageCountLabel" class="page-count" data-testid="page-count">
-                  <span class="sr-only">{{ t('reader.page') }}</span
-                  >{{ pageCountLabel }}
-                </span>
-                <span class="rail-spend" data-testid="book-spend">{{
-                  formatUsd(spend.totalForBook(book.id), language.code)
-                }}</span>
-              </p>
-            </div>
+            <PageRail
+              v-show="ui.chromeVisible"
+              :title="book.title"
+              :page-count-label="pageCountLabel"
+              :read-fraction="readFraction"
+              :spend-label="formatUsd(spend.totalForBook(book.id), language.code)"
+              :spend-estimated="spend.hasEstimatedForBook(book.id)"
+              :cue="jumpCue"
+              :quiet="inkShowing"
+            />
           </Transition>
           <PageDogEar :marked="currentBookmark !== null" :exit="foldExit" />
           <!-- One slot, one panel: Bookmarks and Search take turns here, below
@@ -1011,8 +1203,15 @@ onBeforeUnmount(() => {
                 v-else-if="sidePanel === 'annotations'"
                 :book-id="book.id"
                 :format="book.format"
+                :book="book"
+                :blob="blob"
+                :current-section="currentSectionIndex"
+                :cite="citeAs"
+                :cite-details="citeDetails"
+                :save-cite-details="saveCiteDetails"
                 @jump="onJumpTo"
                 @ask="onAskAbout"
+                @replay="onReplayQuiz"
                 @save="saveMarks"
                 @close="sidePanel = null"
               />
@@ -1059,8 +1258,11 @@ onBeforeUnmount(() => {
           :book="book"
           :blob="blob"
           :current-section-index="currentSectionIndex"
+          :read-through="readThrough"
+          :visited-sections="book.visitedSections ?? []"
           :selection="lastSelection"
           :place-label="placeLabel"
+          :previous-visit-at="previousVisitAt"
           @model-change="onModelChange"
           @jump="onJumpTo"
           @clear-selection="lastSelection = null"
@@ -1081,7 +1283,10 @@ onBeforeUnmount(() => {
   max-width: 58rem;
   margin: 0 auto;
   padding: 0.6rem clamp(1rem, 3vw, 1.5rem) 1rem;
-  transition: max-width 0.28s var(--ease-wipe);
+  /* No transition on the width (2026-11-23): the book can only be re-laid out
+     once its pane stops moving, so a 280 ms slide was 280 ms more of blank
+     paper each time the assistant docked or left. Snapping, the text is back
+     in about the time of the drawer's. */
 }
 /* Detached, the assistant takes horizontal room — so the reader is allowed
    more of it, rather than halving the book to make space. */
@@ -1119,14 +1324,14 @@ onBeforeUnmount(() => {
   margin-bottom: 0.55rem;
   border-bottom: 1px solid var(--hair-soft);
 }
-.reader-header button {
+.reader-header :deep(button) {
   font-size: 0.6rem;
   padding: 0.5em 0.9em;
   white-space: nowrap;
 }
 /* Doubled selector so this outguns `.reader-header button`'s text padding —
    an icon button centers geometry, not glyphs. */
-.reader-header .page-theme-btn {
+.reader-header :deep(.page-theme-btn) {
   display: grid;
   place-items: center;
   width: 1.9rem;
@@ -1136,8 +1341,8 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   color: var(--text-dim);
 }
-.page-theme-btn:hover,
-.page-theme-btn[aria-pressed='true'] {
+.reader-header :deep(.page-theme-btn:hover),
+.reader-header :deep(.page-theme-btn[aria-pressed='true']) {
   color: var(--gold);
   border-color: var(--hair);
 }
@@ -1168,66 +1373,15 @@ onBeforeUnmount(() => {
   display: block;
 }
 
-/* ————— type menu: size steps and font choice ————— */
-.type-wrap {
-  position: relative;
-}
-.type-menu {
-  position: absolute;
-  top: calc(100% + 0.45rem);
-  right: 0;
-  z-index: 45;
-  min-width: 13.5rem;
-  padding: 0.55rem 0.65rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  background: var(--bg-panel);
-  border: 1px solid var(--hair);
-  border-radius: 3px;
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.4);
-}
-.type-row {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-.type-label {
-  width: 2.4rem;
-  font-family: var(--font-mono);
-  font-size: 0.56rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-.reader-header .type-step {
-  font-family: var(--font-serif);
-  font-size: 0.78rem;
-  letter-spacing: 0;
-  text-transform: none;
-  padding: 0.2em 0.55em;
-}
-.type-value {
-  min-width: 2.9rem;
-  text-align: center;
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  letter-spacing: 0.08em;
-  color: var(--text);
-}
-.reader-header .type-font {
-  font-size: 0.58rem;
-  padding: 0.4em 0.7em;
-}
-.reader-header .type-font.active {
-  color: var(--gold);
-  border-color: var(--gold-deep);
-}
-
-/* Never wider than the screen it opens on; how far it then slides to stay
-   inside that screen is measured when it opens (see toggleTypeMenu). */
-.type-menu {
-  max-width: calc(100vw - 1rem);
+/* On a phone the row has room for its own buttons and the full palette, and
+   no more. A chosen passage brings its own — Cite, and the gloss for a word —
+   so while it waits, the two buttons that have nothing to do with a passage
+   (focus, the page's light) step aside, and come back once it is marked or
+   let go. Without this the last colours were cut off (probe-ink, 390px). */
+@media (max-width: 560px) {
+  .reader-header.passage-chosen .passage-idle {
+    display: none;
+  }
 }
 
 /* ————— focus mode: the book, the whole window, nothing else ————— */
@@ -1289,99 +1443,41 @@ onBeforeUnmount(() => {
   width: min(24rem, calc(100% - 1.5rem));
 }
 
-/* The page counter shares the lamp's rail, centred over the page. */
-/* ————— the rail: the book's name, its place, its cost —————
-   One line across the top of the page, sharing the strip the lamp hangs in.
-   The place stays exactly centred over the page — it is read at a glance and
-   a glance goes to the middle — so it is centred absolutely rather than by
-   the flow, which the title's length would otherwise shift. */
-/* ————— the rail: the book's name, its place, its cost —————
-   Wide, all three sit on ONE line across the top of the page, with the place
-   centred on the page however long the title is — a three-column grid, so the
-   title cannot shove the middle sideways. `display: contents` on the pair
-   hands the place and the cost straight to that grid. */
-.page-rail {
-  position: absolute;
-  top: 0.4rem;
-  /* Spanning the PAGE, not the stage: a single page keeps its details over
-     itself rather than over the margin beside it. */
-  inset-inline-start: var(--page-inset, 0px);
-  inset-inline-end: var(--page-inset, 0px);
-  z-index: 20;
-  height: 1.4rem;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  gap: 0.8rem;
-  pointer-events: none;
-}
-.rail-title {
-  /* Clear of the lamp, which hangs at the rail's left end. The lamp's own
-     offset cannot be reused here: a percentage on a GRID ITEM's margin
-     resolves against its grid area, not against the rail, so it is expressed
-     against the viewport instead and checked at both ends. */
-  margin-inline-start: clamp(3.6rem, 5vw + 2.4rem, 5.1rem);
-  min-width: 0;
-  font-family: var(--font-serif);
-  font-weight: 600;
-  font-size: 0.9rem;
-  color: var(--text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rail-line {
-  display: contents;
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  letter-spacing: 0.14em;
-}
-.page-count {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  letter-spacing: 0.16em;
-  color: var(--text-faint);
-  white-space: nowrap;
-}
-.rail-spend {
-  justify-self: end;
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  letter-spacing: 0.1em;
-  color: var(--gold);
-  white-space: nowrap;
-}
-/* Narrow, one line will not hold all three without the title shrinking to
-   nothing — so the title takes its own line above, centred, and the place and
-   the cost share the one beneath it. */
-@media (max-width: 640px) {
-  .page-rail {
-    top: 0.15rem;
-    height: auto;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.05rem;
-  }
-  .rail-title {
-    /* Centred now, and kept narrow enough that it cannot grow out to the lamp. */
-    margin-inline-start: 0;
-    max-width: calc(100% - 9rem);
-  }
-  .rail-line {
-    display: flex;
-    align-items: baseline;
-    gap: 0.9rem;
+/* ————— one row of chrome on a wide screen (DES-07) —————
+   The tools used to have a row to themselves above the book's name, place
+   and cost — two rows of chrome before the first word. Wide enough, the
+   tools move onto the rail's row, at its far end; the place and the cost
+   share the middle; the name keeps the start. With the assistant docked to
+   the side too (since 2026-11-23): it used to drop the tools to a row of
+   their own, so opening it pushed the whole book down a row and closing it
+   pulled it back up. Now the assistant starts level with the page, under
+   the tools, and nothing above the page moves. */
+@media (min-width: 900px) {
+  .reader .reader-header:not(.peek) {
+    position: absolute;
+    top: 0.72rem;
+    inset-inline-end: clamp(1rem, 3vw, 1.5rem);
+    z-index: 25;
     margin: 0;
+    padding: 0 0 0 0.6rem;
+    border-bottom: 0;
+    /* Over the rail, cleanly, when the ink opens sideways into the middle. */
+    background: var(--bg);
+    box-shadow: -0.8rem 0 0.8rem -0.4rem var(--bg);
   }
-}
-.page-count .sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+  [dir='rtl'] .reader .reader-header:not(.peek) {
+    padding: 0 0.6rem 0 0;
+    box-shadow: 0.8rem 0 0.8rem -0.4rem var(--bg);
+  }
+  .reader .side-slot {
+    top: 2.9rem;
+  }
+  /* Docked to the side, the assistant begins where the page begins — the
+     rail's row above both is the tools'. 3.1rem is the stage's --page-top. */
+  .reader-body.chat-side :deep(.chat-root.dock-side) {
+    margin-block-start: 3.1rem;
+    height: calc(100% - 3.1rem);
+  }
 }
 
 /* ————— the reading lamp: bookmark as a lantern hung over the page ————— */
@@ -1392,7 +1488,10 @@ onBeforeUnmount(() => {
   position: absolute;
   top: -0.3rem;
   inset-inline-start: calc(var(--page-inset, 0px) + clamp(1.2rem, 5%, 2.6rem));
-  z-index: 20;
+  /* Over the rail's gold progress line (z-index 20, and later in the page),
+     not under it: the lamp hangs IN FRONT of the line it hangs from. */
+  z-index: 21;
+  --lamp-face: var(--bg);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1694,6 +1793,11 @@ onBeforeUnmount(() => {
   .reader-header .ink-strip .well {
     width: 1rem;
   }
+  /* Choosing a colour, the voice steps aside to give the wells their room
+     (while it reads, the player at the foot of the page has its own stop). */
+  .reader-header.ink-open .read-aloud-btn {
+    display: none;
+  }
 }
 /* Narrower still: the icons close ranks again and the wells run to their
    smallest, which is what keeps all five in view on a 360px phone. */
@@ -1701,7 +1805,7 @@ onBeforeUnmount(() => {
   .reader-header {
     gap: 0.3rem;
   }
-  .reader-header .page-theme-btn {
+  .reader-header :deep(.page-theme-btn) {
     width: 1.75rem;
     height: 1.75rem;
   }
@@ -1778,5 +1882,18 @@ onBeforeUnmount(() => {
   width: 12px;
   height: 12px;
   display: block;
+}
+/* A phone reading aloud: the player takes the row under the page (the voice
+   turns the pages, so the contents can wait) instead of covering the page's
+   last two lines — where the sentence being read is often lit. */
+@media (max-width: 640px) {
+  .reader-stage.reading-aloud :deep(.controls) {
+    visibility: hidden;
+  }
+  /* The assistant's plate shares that row; while the voice reads, the row is
+     the player's. Stopping brings the plate back. */
+  .reader-body.reading-aloud :deep(.chat-toggle) {
+    visibility: hidden;
+  }
 }
 </style>

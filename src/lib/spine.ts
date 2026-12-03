@@ -256,6 +256,55 @@ export function bindingColors(id: string): SpineColors {
   return { ground, ink, accent: ink }
 }
 
+/** Gold leaf, as it reads stamped into cloth. */
+const FOIL: Rgb = { r: 226, g: 189, b: 106 }
+
+/** A coverless book's cover, as CSS colours: the cloth, its shadow, the stamping. */
+export interface ClothCover {
+  ground: string
+  /** The cloth in shadow — the hinge and the vignette. */
+  deep: string
+  /** Title and author: gold leaf on a dark cloth, blind-stamped ink on a pale one. */
+  foil: string
+  /** The frame's fine rule: the foil, sunk a little into the cloth. */
+  rule: string
+}
+
+/**
+ * The cover a coverless book is given (DES-10): its binding cloth — the same
+ * colour as its spine on the shelf, so the two agree — with the title stamped
+ * on it. Gold where gold reads (3:1 at least, as for large type), and where it
+ * does not (the parchment and ochre cloths) a dark blind stamp instead.
+ */
+export function clothCover(id: string): ClothCover {
+  const { ground } = bindingColors(id)
+  const foil =
+    contrast(FOIL, ground) >= 3 ? FOIL : contrast(SOOT, ground) >= 4.5 ? SOOT : neutralInk(ground)
+  return {
+    ground: toCss(ground),
+    deep: toCss(mix(ground, { r: 0, g: 0, b: 0 }, 0.38)),
+    foil: toCss(foil),
+    rule: toCss(mix(foil, ground, 0.45)),
+  }
+}
+
+/**
+ * How large a cloth cover's title is stamped, in percent of the cover's width
+ * (CSS `cqi`). Wide engraved capitals break a long word mid-letter if set too
+ * big — MIDDLEMARC / H — so the size is the smaller of: what lets the longest
+ * word fit on one line, and what lets the whole title fit in five lines.
+ * About 74% of the width is inside the frame; a capital is ~0.8 of its size.
+ */
+export function stampSize(title: string): number {
+  const words = title.trim().split(/\s+/).filter(Boolean)
+  const longest = Math.max(1, ...words.map((word) => [...word].length))
+  const total = Math.max(1, [...title.trim()].length)
+  const byWord = 74 / (longest * 0.8)
+  // Five lines of (74 / (0.8 × size)) characters each.
+  const byTitle = (5 * 74) / (0.8 * total)
+  return Math.round(Math.max(5.5, Math.min(11, byWord, byTitle)) * 10) / 10
+}
+
 /* ------------------------------------------------------------------ motif */
 
 export const MOTIF_MIN_SCORE = 0.1

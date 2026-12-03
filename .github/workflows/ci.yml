@@ -1,0 +1,52 @@
+# Check every push and pull request: types, lint, unit tests, a production
+# build. The deploy workflow waits for this one to pass on `main` before it
+# publishes anything, so a red build is never what readers get.
+#
+# The browser walkthroughs (Playwright, e2e/) are not here: they live outside
+# the repository. This is the bar CONTRIBUTING.md sets for a pull request.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes an older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npm run type-check
+
+      # The check-only form: `npm run lint` fixes files, which in CI would
+      # pass by rewriting the code it was asked to judge.
+      - name: Lint
+        run: npm run check:lint
+
+      # Formatting is checked, never fixed, here — `npm run format` fixes.
+      - name: Formatting
+        run: npm run check:format
+
+      - name: Unit tests
+        run: npm run test:unit:run
+
+      - name: Build
+        run: npm run build-only

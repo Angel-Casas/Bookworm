@@ -9,7 +9,7 @@
  * spend like any other request, and travels in backups.
  */
 import { reactive, ref, shallowReactive } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { describeFailure } from '@/lib/failure'
 import { expectedCost, spineModel } from '@/lib/spineArt'
 import type { Motif, SpineColors } from '@/lib/spine'
@@ -200,3 +200,7 @@ export const useSpinesStore = defineStore('spines', () => {
     dismissFailure,
   }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useSpinesStore, import.meta.hot))

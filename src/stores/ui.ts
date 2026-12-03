@@ -5,8 +5,10 @@
  */
 import { computed, ref, watch } from 'vue'
 import { normalizeQuizSetup, type QuizSetup } from '@/lib/quiz'
+import { normalizeCardsSetup, type CardsSetup } from '@/lib/cards'
 import { DEFAULT_HIGHLIGHT_HEX, HIGHLIGHT_COLORS } from '@/lib/highlight'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
+import { autoDock, defaultChatSize, type ChatDock } from '@/lib/chatDock'
 
 const THEME_KEY = 'bookworm.theme.v1'
 const PAGE_THEME_KEY = 'bookworm.pageTheme.v1'
@@ -17,10 +19,12 @@ const FLOW_KEY = 'bookworm.flow.v1'
 const CHAT_DOCK_KEY = 'bookworm.chatDock.v1'
 const CHAT_SIZE_KEY = 'bookworm.chatSize.v1'
 const QUIZ_SETUP_KEY = 'bookworm.quizSetup.v1'
+const CARDS_SETUP_KEY = 'bookworm.cardsSetup.v1'
 const INK_KEY = 'bookworm.ink.v1'
 
 export type Theme = 'dark' | 'light'
-export type Overlay = 'settings' | 'lang' | 'support' | 'shelf' | null
+export type Overlay =
+  'settings' | 'lang' | 'support' | 'shelf' | 'privacy' | 'shortcuts' | 'stats' | 'review' | null
 export type ReaderFont = 'book' | 'serif' | 'sans'
 /** How many pages of a book are shown side by side. */
 export type ReaderSpread = 'single' | 'double'
@@ -38,14 +42,13 @@ export type ReaderFlow = 'paged' | 'scroll'
  * column, trading horizontal space for the book's full height — which is the
  * better trade on a wide screen, and the worse one on a laptop.
  */
-export type ChatDock = 'drawer' | 'side'
+export type { ChatDock }
 
 /** Share of the reader the assistant takes, as a percentage of the axis it
  *  grows along (drawer: height; side: width). Clamped so neither the book nor
  *  the conversation can be squeezed out of existence. */
 export const CHAT_SIZE_MIN = 20
 export const CHAT_SIZE_MAX = 70
-export const CHAT_SIZE_DEFAULT = 44
 
 export const FONT_SIZE_MIN = 70
 export const FONT_SIZE_MAX = 180
@@ -136,7 +139,10 @@ export const useUiStore = defineStore('ui', () => {
       } catch {
         // Fall through.
       }
-      return 'book'
+      // Bookworm's own setting unless the reader has chosen (DES-05): most
+      // EPUBs leave the type to the device, which means Times at 16px with no
+      // leading. A reader who picked "Book's own" before keeps it.
+      return 'serif'
     })(),
   )
 
@@ -184,11 +190,13 @@ export const useUiStore = defineStore('ui', () => {
    *  observer to discover a beat later (Docs/LESSONS.md). */
   const chatOpen = ref(false)
 
-  function setChatOpen(value: boolean): void {
-    chatOpen.value = value
-  }
-
-  const chatDock = ref<ChatDock>(
+  /**
+   * The dock the reader chose, if they ever did; null until then, and while
+   * it is null the window decides each time the assistant opens (see
+   * lib/chatDock). Only the dock button is a choice — dragging the edge says
+   * how big, not where.
+   */
+  const chatDockChoice = ref<ChatDock | null>(
     (() => {
       try {
         const raw = localStorage.getItem(CHAT_DOCK_KEY)
@@ -196,17 +204,29 @@ export const useUiStore = defineStore('ui', () => {
       } catch {
         // Fall through.
       }
-      return 'drawer'
+      return null
     })(),
   )
+
+  function windowDock(): ChatDock {
+    return autoDock({ width: window.innerWidth, height: window.innerHeight })
+  }
+
+  const chatDock = ref<ChatDock>(chatDockChoice.value ?? windowDock())
+
+  function setChatOpen(value: boolean): void {
+    if (value && chatDockChoice.value === null) chatDock.value = windowDock()
+    chatOpen.value = value
+  }
 
   /** Kept per dock: the right height for a drawer is not the right width for
    *  a column, and switching should not scramble the other one's size. */
   const chatSize = ref<Record<ChatDock, number>>(
     (() => {
+      const viewport = { width: window.innerWidth }
       const fallback: Record<ChatDock, number> = {
-        drawer: CHAT_SIZE_DEFAULT,
-        side: CHAT_SIZE_DEFAULT,
+        drawer: defaultChatSize('drawer', viewport),
+        side: defaultChatSize('side', viewport),
       }
       try {
         const raw = JSON.parse(localStorage.getItem(CHAT_SIZE_KEY) ?? 'null') as unknown
@@ -228,7 +248,9 @@ export const useUiStore = defineStore('ui', () => {
 
   function persistChat(): void {
     try {
-      localStorage.setItem(CHAT_DOCK_KEY, chatDock.value)
+      if (chatDockChoice.value !== null) {
+        localStorage.setItem(CHAT_DOCK_KEY, chatDockChoice.value)
+      }
       localStorage.setItem(CHAT_SIZE_KEY, JSON.stringify(chatSize.value))
     } catch {
       // Won't persist.
@@ -237,6 +259,7 @@ export const useUiStore = defineStore('ui', () => {
 
   function toggleChatDock(): void {
     chatDock.value = chatDock.value === 'drawer' ? 'side' : 'drawer'
+    chatDockChoice.value = chatDock.value
     persistChat()
   }
 
@@ -272,6 +295,38 @@ export const useUiStore = defineStore('ui', () => {
       // Won't persist.
     }
   }
+
+  /** How the reader last set up a deck of flashcards (lib/cards). */
+  const cardsSetup = ref<CardsSetup>(
+    (() => {
+      try {
+        return normalizeCardsSetup(JSON.parse(localStorage.getItem(CARDS_SETUP_KEY) ?? 'null'))
+      } catch {
+        return normalizeCardsSetup(null)
+      }
+    })(),
+  )
+  function setCardsSetup(next: CardsSetup): void {
+    cardsSetup.value = normalizeCardsSetup(next)
+    try {
+      localStorage.setItem(CARDS_SETUP_KEY, JSON.stringify(cardsSetup.value))
+    } catch {
+      // Won't persist.
+    }
+  }
+
+  /** Whose cards the review sheet goes through: one book's, or null for all. */
+  const reviewBook = ref<string | null>(null)
+  function openReview(bookId: string | null): void {
+    reviewBook.value = bookId
+    overlay.value = 'review'
+  }
+
+  /**
+   * "Open the book there", from a card under review: the reader already open
+   * on that book turns to the passage (ReaderView watches this).
+   */
+  const jumpRequest = ref<{ bookId: string; position: string; quote: string | null } | null>(null)
 
   /**
    * The ink the reader last marked a passage with. Remembered because a reader
@@ -351,6 +406,11 @@ export const useUiStore = defineStore('ui', () => {
     chatDock,
     chatSize,
     quizSetup,
+    cardsSetup,
+    setCardsSetup,
+    reviewBook,
+    openReview,
+    jumpRequest,
     inkHex,
     toggleTheme,
     togglePageTheme,
@@ -368,3 +428,7 @@ export const useUiStore = defineStore('ui', () => {
     closeOverlay,
   }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useUiStore, import.meta.hot))

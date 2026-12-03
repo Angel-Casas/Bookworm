@@ -4,22 +4,26 @@ import { estimateScope, formatEstimate, formatTokens } from '../scopeEstimate'
 const pricing = { promptPrice: 3, completionPrice: 15 } // USD per million
 
 const base = {
-  conversationChars: 0,
+  conversationTokens: 0,
   budgetTokens: 100_000,
-  reservedCompletionTokens: 1000,
+  replyTokens: 1000,
+  maxReplyTokens: 4000,
   pricing,
 }
 
 describe('estimateScope', () => {
   it('counts the references it would attach', () => {
-    // 4 chars ≈ 1 token.
-    const estimate = estimateScope({ ...base, referenceTexts: ['x'.repeat(4000)] })
+    const estimate = estimateScope({ ...base, referenceTokens: [1000] })
     expect(estimate.tokens).toBe(1000)
     expect(estimate.overBudget).toBe(false)
   })
 
   it('adds what the conversation already costs to resend', () => {
-    const estimate = estimateScope({ ...base, referenceTexts: ['x'.repeat(400)], conversationChars: 800 })
+    const estimate = estimateScope({
+      ...base,
+      referenceTokens: [100],
+      conversationTokens: 200,
+    })
     expect(estimate.tokens).toBe(100 + 200)
   })
 
@@ -27,7 +31,7 @@ describe('estimateScope', () => {
     const estimate = estimateScope({
       ...base,
       budgetTokens: 500,
-      referenceTexts: ['x'.repeat(40_000)],
+      referenceTokens: [10_000],
     })
     expect(estimate.overBudget).toBe(true)
     // What you pay for is what fits, not what you asked for.
@@ -35,19 +39,26 @@ describe('estimateScope', () => {
   })
 
   it('prices the send, reply included', () => {
-    const estimate = estimateScope({ ...base, referenceTexts: ['x'.repeat(4000)] })
+    const estimate = estimateScope({ ...base, referenceTokens: [1000] })
     // 1000 prompt @ $3/M + 1000 completion @ $15/M
     expect(estimate.costUsd).toBeCloseTo(0.003 + 0.015, 6)
   })
 
+  it('also says the most it could cost, if the answer runs to its cap', () => {
+    const estimate = estimateScope({ ...base, referenceTokens: [1000] })
+    // 1000 prompt @ $3/M + 4000 completion @ $15/M
+    expect(estimate.maxCostUsd).toBeCloseTo(0.003 + 0.06, 6)
+  })
+
   it('reports no price when the model has none', () => {
-    const estimate = estimateScope({ ...base, pricing: null, referenceTexts: ['abcd'] })
+    const estimate = estimateScope({ ...base, pricing: null, referenceTokens: [1] })
     expect(estimate.costUsd).toBeNull()
+    expect(estimate.maxCostUsd).toBeNull()
     expect(estimate.tokens).toBe(1)
   })
 
   it('handles a scope of nothing', () => {
-    const estimate = estimateScope({ ...base, referenceTexts: [] })
+    const estimate = estimateScope({ ...base, referenceTokens: [] })
     expect(estimate.tokens).toBe(0)
     expect(estimate.overBudget).toBe(false)
   })
@@ -70,12 +81,14 @@ describe('formatTokens', () => {
 
 describe('formatEstimate', () => {
   it('gives a size and a price', () => {
-    expect(formatEstimate({ tokens: 38_000, overBudget: false, costUsd: 0.012 })).toBe(
-      '~38k tokens · $0.0120',
-    )
+    expect(
+      formatEstimate({ tokens: 38_000, overBudget: false, costUsd: 0.012, maxCostUsd: 0.05 }),
+    ).toBe('~38k tokens · $0.0120')
   })
 
   it('gives the size alone when the price is unknown', () => {
-    expect(formatEstimate({ tokens: 900, overBudget: false, costUsd: null })).toBe('~900 tokens')
+    expect(
+      formatEstimate({ tokens: 900, overBudget: false, costUsd: null, maxCostUsd: null }),
+    ).toBe('~900 tokens')
   })
 })

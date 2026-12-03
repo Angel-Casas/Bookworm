@@ -187,9 +187,10 @@ watch(
 <style scoped>
 .toc {
   position: relative;
+  /* All the room between the pager arrows: the arrows keep to the edges and
+     a long chapter title gets the width to be read. */
   flex: 1;
   min-width: 0;
-  max-width: 22rem;
 }
 
 /* ————— closed: where you are ————— */
@@ -239,7 +240,10 @@ watch(
   z-index: 40;
   inset-inline-start: 0;
   bottom: calc(100% + 0.4rem);
-  width: min(26rem, calc(100vw - 2rem));
+  /* As wide as the trigger it opens from, and never narrower than a list of
+     chapter titles needs. */
+  width: 100%;
+  min-width: min(26rem, calc(100vw - 2rem));
   display: flex;
   flex-direction: column;
   border: 1px solid var(--hair-soft);
@@ -331,11 +335,17 @@ watch(
   border: none;
   color: var(--text);
 }
-/* Where you are: gold, and marked — the one thing a <select> could not show. */
+/* Where you are: gold, on a faint gold ground — the one thing a <select>
+   could not show. No stripe down the side (LESSONS, 2026-11-30). */
 .entry.here {
   color: var(--gold);
-  background: rgba(209, 146, 30, 0.07);
-  box-shadow: inset 2px 0 0 var(--gold);
+  background: rgba(209, 146, 30, 0.09);
+}
+/* And more than a colour (hovering also lights an entry): the title is
+   underscored, as a contents page marks the chapter in hand. */
+.entry.here .entry-label {
+  text-decoration: underline 1px var(--gold-deep);
+  text-underline-offset: 0.28em;
 }
 .entry-label {
   flex: 1;

@@ -2,7 +2,9 @@
  * NanoGPT HTTP client (OpenAI-compatible API). All network side effects for
  * the LLM live here; parsing logic is pure and lives in src/lib/sse.ts.
  */
-import { NANOGPT_ACCOUNT_API_BASE, NANOGPT_API_BASE } from '@/config'
+import { providerDetail } from '@/lib/failure'
+import { roomFor } from '@/lib/thinking'
+import { NANOGPT_ACCOUNT_API_BASE, NANOGPT_API_BASE, RESERVED_COMPLETION_TOKENS } from '@/config'
 import { hasVariablePrice, isSelectableModel } from '@/lib/modelIndex'
 import { extractSseEvents, parseChatChunk } from '@/lib/sse'
 import type { ChatMessage } from '@/lib/prompt'
@@ -11,6 +13,8 @@ export class NanoGptError extends Error {
   constructor(
     message: string,
     readonly status: number | null,
+    /** What NanoGPT itself said about the refusal (lib/failure providerDetail). */
+    readonly detail: string | null = null,
   ) {
     super(message)
     this.name = 'NanoGptError'
@@ -82,11 +86,31 @@ export interface StreamChatOptions {
   messages: ChatMessage[]
   onDelta: (text: string) => void
   signal?: AbortSignal
+  /**
+   * The longest ANSWER the model may write. Defaults to the room the context
+   * budget already reserves for an answer, so a model that loops or rambles
+   * cannot spend past what the estimate assumed.
+   */
+  maxTokens?: number
+  /** The model reasons before it answers: give it room to (lib/thinking). */
+  thinking?: boolean
 }
 
-/** Stream a chat completion; resolves with usage when the stream ends. */
-export async function streamChat(options: StreamChatOptions): Promise<{ usage: ChatUsage | null }> {
-  const response = await safeFetch(`${NANOGPT_API_BASE}/chat/completions`, {
+export interface StreamResult {
+  usage: ChatUsage | null
+  /** What NanoGPT reported charging, when it said; see lib/sse. */
+  billedUsd: number | null
+  /** "length" when the reply ran out of room before it was done. */
+  finishReason: string | null
+  /** The model sent reasoning: it is a thinking model, whatever its name. */
+  reasoned: boolean
+}
+
+/** A max_tokens every model on NanoGPT accepts. */
+const SAFE_CAP = 4000
+
+async function openStream(options: StreamChatOptions, maxTokens: number): Promise<Response> {
+  return safeFetch(`${NANOGPT_API_BASE}/chat/completions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${options.apiKey}`,
@@ -97,9 +121,27 @@ export async function streamChat(options: StreamChatOptions): Promise<{ usage: C
       messages: options.messages,
       stream: true,
       stream_options: { include_usage: true },
+      max_tokens: maxTokens,
     }),
     signal: options.signal ?? null,
   })
+}
+
+/** Stream a chat completion; resolves with usage (and the bill) when the stream ends. */
+export async function streamChat(options: StreamChatOptions): Promise<StreamResult> {
+  const answer = options.maxTokens ?? RESERVED_COMPLETION_TOKENS
+  // Caps are generous; a model whose output limit is lower refuses with a
+  // 400, and a refused request is not billed — so step down and ask again:
+  // the full room, then the answer's own cap, then a cap every model takes.
+  const caps = [
+    ...new Set([roomFor(answer, options.thinking === true), answer, Math.min(answer, SAFE_CAP)]),
+  ]
+  let response = await openStream(options, caps[0]!)
+  for (const cap of caps.slice(1)) {
+    if (response.status !== 400) break
+    await response.text().catch(() => '')
+    response = await openStream(options, cap)
+  }
 
   if (!response.ok || response.body === null) {
     const detail = await response.text().catch(() => '')
@@ -109,13 +151,17 @@ export async function streamChat(options: StreamChatOptions): Promise<{ usage: C
         : response.status === 402
           ? 'Your NanoGPT balance appears to be empty.'
           : `The model request failed (HTTP ${response.status}). ${detail.slice(0, 200)}`
-    throw new NanoGptError(friendly, response.status)
+    throw new NanoGptError(friendly, response.status, providerDetail(detail))
   }
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let usage: ChatUsage | null = null
+  let billedUsd: number | null = null
+  let finishReason: string | null = null
+  let reasoned = false
+  const result = (): StreamResult => ({ usage, billedUsd, finishReason, reasoned })
 
   for (;;) {
     const { done, value } = await reader.read()
@@ -125,12 +171,24 @@ export async function streamChat(options: StreamChatOptions): Promise<{ usage: C
     buffer = rest
     for (const event of events) {
       const chunk = parseChatChunk(event)
+      // An error after the 200 — the provider gave up mid-reply. Said as an
+      // error, with its words, rather than passed off as an empty answer.
+      if (chunk.error !== null) {
+        throw new NanoGptError(
+          `The model stopped with an error: ${chunk.error}`,
+          502,
+          providerDetail(JSON.stringify({ error: { message: chunk.error } })),
+        )
+      }
+      if (chunk.reasoning) reasoned = true
+      if (chunk.finishReason !== null) finishReason = chunk.finishReason
       if (chunk.delta) options.onDelta(chunk.delta)
       if (chunk.usage) usage = chunk.usage
-      if (chunk.done) return { usage }
+      if (chunk.billedUsd !== null) billedUsd = chunk.billedUsd
+      if (chunk.done) return result()
     }
   }
-  return { usage }
+  return result()
 }
 
 export interface Balance {

@@ -1,0 +1,57 @@
+name: Report a problem
+description: Something misbehaves — a page, a book, an answer.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Never paste your NanoGPT API key** here or in a screenshot — nobody will ever need it.
+        If the problem is with one book, say whether it is one you can share (a public-domain EPUB from Standard Ebooks or Project Gutenberg is ideal).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Open a book…
+        2. Press…
+  - type: dropdown
+    id: format
+    attributes:
+      label: Book format
+      options: [EPUB, PDF, Both, Not about a book]
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device
+      placeholder: e.g. Safari 19 on iPhone 16, Chrome 159 on Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: installed
+    attributes:
+      label: Installed as an app, or in a browser tab?
+      options: [Browser tab, Installed app, Not sure]
+  - type: input
+    id: language
+    attributes:
+      label: App language
+      placeholder: e.g. English, Deutsch, 日本語
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot or screen recording
+      description: For anything visual it saves a great deal of guessing. Drag it in here.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic report
+      description: Filled in for you when you open this form from Bookworm's Support panel (or paste it from "Copy diagnostic report"). Version, browser, screen, how many books, the last few errors — never your key, titles or text. Read it, and delete anything you would rather not share.
+      render: text
+

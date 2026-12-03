@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { citationInstruction, parseCitations, type CitationSource } from '../citation'
+import { citationInstruction, claimBefore, parseCitations, type CitationSource } from '../citation'
 
 const sources: CitationSource[] = [
   { label: 'Chapter 1', position: 'epubcfi(/6/2!/4/2/1:0)' },
@@ -71,5 +71,51 @@ describe('citationInstruction', () => {
 
   it('says nothing when there is nothing to cite', () => {
     expect(citationInstruction([])).toBe('')
+  })
+})
+
+describe('parseCitations, with the words quoted', () => {
+  const sources = [
+    { label: 'Section 4', position: 'epubcfi(/6/8!)' },
+    { label: 'Introduction', position: 'epubcfi(/6/2!)' },
+  ]
+  it('takes the quoted words and the claim the citation follows', () => {
+    const parts = parseCitations(
+      'Greece was split. Each city was sovereign and alone [Section 4: "each city was sovereign"]. Next.',
+      sources,
+    )
+    const cite = parts.find((part) => part.kind === 'citation')!
+    expect(cite).toMatchObject({
+      text: 'Section 4',
+      position: 'epubcfi(/6/8!)',
+      quote: 'each city was sovereign',
+      claim: 'Each city was sovereign and alone',
+    })
+    expect(parts.map((part) => part.text).join('')).toBe(
+      'Greece was split. Each city was sovereign and alone Section 4. Next.',
+    )
+  })
+  it('reads curly quotes and a dash', () => {
+    const [, cite] = parseCitations(
+      'Words here and more words [Introduction — “the last historian”]',
+      sources,
+    )
+    expect(cite!.quote).toBe('the last historian')
+  })
+  it('still gives the claim without a quote, and ignores earlier citations in it', () => {
+    const parts = parseCitations(
+      'First thing [Introduction]. By his time, birth and priestly distinctions had vanished [Section 4].',
+      sources,
+    )
+    const cited = parts.filter((part) => part.kind === 'citation')
+    const last = cited[cited.length - 1]!
+    expect(last.quote).toBeUndefined()
+    expect(last.claim).toBe('By his time, birth and priestly distinctions had vanished')
+  })
+})
+
+describe('claimBefore', () => {
+  it('is nothing when too little came before', () => {
+    expect(claimBefore('Yes.')).toBeUndefined()
   })
 })

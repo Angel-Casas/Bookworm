@@ -1,12 +1,27 @@
 /** User settings persisted to localStorage (API key never leaves the device). */
 import { ref, watch } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { describeFailure, type Failure } from '@/lib/failure'
 import { failureWordsIn } from '@/i18n/bundles'
 import { translateIn } from '@/i18n'
 import { useLanguageStore } from '@/stores/language'
 import { listModels, NanoGptError, type NanoModel } from '@/services/nanogpt'
 import { DEFAULT_SPINE_MODEL, isSpineModel } from '@/lib/spineArt'
+import { DEFAULT_MESSAGE_CAP_USD, normalizeMessageCap } from '@/lib/spendCap'
+import { DEFAULT_EXPLAIN_STYLE, normalizeExplainStyle, type ExplainStyle } from '@/lib/prompt'
+import { DEFAULT_MODEL_ID } from '@/config'
+import { looksLikeThinking } from '@/lib/thinking'
+
+const THINKING_KEY = 'bookworm.thinkingModels.v1'
+
+function readThinkingSeen(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(THINKING_KEY) ?? '[]') as unknown
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 const STORAGE_KEY = 'bookworm.settings.v1'
 
@@ -16,6 +31,10 @@ interface PersistedSettings {
   favoriteModelIds: string[]
   /** The image model that paints spines on the shelf (lib/spineArt). */
   spineModelId: string
+  /** Ask before a question estimated above this (USD); null = never ask. */
+  messageCapUsd: number | null
+  /** How the assistant explains: simply or in detail (lib/prompt). */
+  explainStyle: ExplainStyle
 }
 
 function readPersisted(): PersistedSettings {
@@ -25,17 +44,31 @@ function readPersisted(): PersistedSettings {
       const parsed = JSON.parse(raw) as Partial<PersistedSettings>
       return {
         apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
-        modelId: typeof parsed.modelId === 'string' ? parsed.modelId : '',
+        // An empty choice is a reader who never chose — the state every
+        // install before the default existed was saved in.
+        modelId:
+          typeof parsed.modelId === 'string' && parsed.modelId.length > 0
+            ? parsed.modelId
+            : DEFAULT_MODEL_ID,
         favoriteModelIds: Array.isArray(parsed.favoriteModelIds)
           ? parsed.favoriteModelIds.filter((id): id is string => typeof id === 'string')
           : [],
         spineModelId: isSpineModel(parsed.spineModelId) ? parsed.spineModelId : DEFAULT_SPINE_MODEL,
+        messageCapUsd: normalizeMessageCap(parsed.messageCapUsd),
+        explainStyle: normalizeExplainStyle(parsed.explainStyle),
       }
     }
   } catch {
     // Corrupt or unavailable storage: fall through to defaults.
   }
-  return { apiKey: '', modelId: '', favoriteModelIds: [], spineModelId: DEFAULT_SPINE_MODEL }
+  return {
+    apiKey: '',
+    modelId: DEFAULT_MODEL_ID,
+    favoriteModelIds: [],
+    spineModelId: DEFAULT_SPINE_MODEL,
+    messageCapUsd: DEFAULT_MESSAGE_CAP_USD,
+    explainStyle: DEFAULT_EXPLAIN_STYLE,
+  }
 }
 
 export const useSettingsStore = defineStore('settings', () => {
@@ -44,6 +77,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const modelId = ref(persisted.modelId)
   const favoriteModelIds = ref<string[]>(persisted.favoriteModelIds)
   const spineModelId = ref(persisted.spineModelId)
+  const messageCapUsd = ref<number | null>(persisted.messageCapUsd)
+  const explainStyle = ref<ExplainStyle>(persisted.explainStyle)
   const models = ref<NanoModel[]>([])
   const modelsLoading = ref(false)
   /** Why the model list would not load, classified — and always offered as a
@@ -52,7 +87,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const modelsFailure = ref<Failure | null>(null)
 
   watch(
-    [apiKey, modelId, favoriteModelIds, spineModelId],
+    [apiKey, modelId, favoriteModelIds, spineModelId, messageCapUsd, explainStyle],
     () => {
       try {
         localStorage.setItem(
@@ -62,6 +97,8 @@ export const useSettingsStore = defineStore('settings', () => {
             modelId: modelId.value,
             favoriteModelIds: [...favoriteModelIds.value],
             spineModelId: spineModelId.value,
+            messageCapUsd: messageCapUsd.value,
+            explainStyle: explainStyle.value,
           }),
         )
       } catch {
@@ -99,6 +136,28 @@ export const useSettingsStore = defineStore('settings', () => {
     return models.value.find((model) => model.id === id) ?? null
   }
 
+  /** Set the limit from whatever was typed; an empty field means "never ask". */
+  function setMessageCap(value: unknown): void {
+    messageCapUsd.value = normalizeMessageCap(value)
+  }
+
+  /* ————— models that think before they answer (lib/thinking) ————— */
+  const thinkingSeen = ref<string[]>(readThinkingSeen())
+  /** By its name, or because it has been seen reasoning before. */
+  function isThinking(id: string): boolean {
+    return thinkingSeen.value.includes(id) || looksLikeThinking(id, modelById(id)?.name ?? '')
+  }
+  /** A reply came with reasoning: remember the model, so it gets room next time. */
+  function noteThinking(id: string): void {
+    if (thinkingSeen.value.includes(id)) return
+    thinkingSeen.value = [...thinkingSeen.value, id].slice(-200)
+    try {
+      localStorage.setItem(THINKING_KEY, JSON.stringify(thinkingSeen.value))
+    } catch {
+      /* remembered for the visit */
+    }
+  }
+
   function isFavorite(id: string): boolean {
     return favoriteModelIds.value.includes(id)
   }
@@ -114,6 +173,9 @@ export const useSettingsStore = defineStore('settings', () => {
     modelId,
     favoriteModelIds,
     spineModelId,
+    messageCapUsd,
+    explainStyle,
+    setMessageCap,
     models,
     modelsLoading,
     modelsFailure,
@@ -122,5 +184,11 @@ export const useSettingsStore = defineStore('settings', () => {
     modelById,
     isFavorite,
     toggleFavorite,
+    isThinking,
+    noteThinking,
   }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useSettingsStore, import.meta.hot))

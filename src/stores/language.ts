@@ -8,7 +8,7 @@
  * difference is what stops the chooser from asking a second time.
  */
 import { ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { guessLanguage, isLanguageCode } from '@/lib/language'
 import {
   LANGUAGE_KEY as LANG_KEY,
@@ -60,3 +60,7 @@ export const useLanguageStore = defineStore('language', () => {
 
   return { code, chosen, hintOwed, hintVisible, choose, offerHint, dismissHint }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useLanguageStore, import.meta.hot))

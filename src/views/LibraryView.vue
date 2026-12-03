@@ -2,11 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatUsd } from '@/lib/cost'
 import { useLanguageStore } from '@/stores/language'
-import { LIBRARY_SORT_OPTIONS, type LibrarySort } from '@/lib/librarySort'
+import { isFullLibrary, LIBRARY_SORT_OPTIONS, type LibrarySort } from '@/lib/librarySort'
 import { shiftIntoView } from '@/lib/popover'
-import { exportLibrary, importLibrary } from '@/services/backup'
+import { useBackupStore } from '@/stores/backup'
 import { useBalanceStore } from '@/stores/balance'
-import { useLibraryStore } from '@/stores/library'
+import { UNDO_WINDOW_MS, useLibraryStore } from '@/stores/library'
+import { useSafekeepingStore } from '@/stores/safekeeping'
+import { formatDate } from '@/lib/format'
+import UndoToast from '@/components/ui/UndoToast.vue'
 import { useSettingsStore } from '@/stores/settings'
 import { useSpendStore } from '@/stores/spend'
 import { useStatsStore } from '@/stores/stats'
@@ -16,15 +19,31 @@ import IconGrid from '@/components/icons/IconGrid.vue'
 import IconRank from '@/components/icons/IconRank.vue'
 import IconPlus from '@/components/icons/IconPlus.vue'
 import IconArchive from '@/components/icons/IconArchive.vue'
+import IconTally from '@/components/icons/IconTally.vue'
+import IconCards from '@/components/icons/IconCards.vue'
+import { useCardsStore } from '@/stores/cards'
 import IconSearch from '@/components/icons/IconSearch.vue'
 import IconShelf from '@/components/icons/IconShelf.vue'
 import ShelfHeading from '@/components/shelves/ShelfHeading.vue'
 import ShelfEditor, { type ShelfTarget } from '@/components/overlays/ShelfEditor.vue'
+import RestoreConfirm from '@/components/overlays/RestoreConfirm.vue'
 import { useTopicsStore } from '@/stores/topics'
 import { useI18n } from '@/i18n'
 import { useUiStore } from '@/stores/ui'
 
 const library = useLibraryStore()
+/**
+ * The empty shelf's engraving: a reader at work among his books, in gold
+ * (Angel's, 2026-12-03; public/landing/EmptyLibrary.png is the source, the
+ * page shows a 1120 px WebP made from it — 0.5 MB against 1.8).
+ */
+const libraryPlate = computed(
+  () =>
+    // On the dark page the engraving is printed in negative: its dark lines
+    // in gold, its paper left clear — as the paper-coloured gaps of the
+    // original read on black as a muddy positive, and its title not at all.
+    `${import.meta.env.BASE_URL}landing/${ui.theme === 'dark' ? 'EmptyLibrary-dark' : 'EmptyLibrary'}.webp`,
+)
 const language = useLanguageStore()
 const ui = useUiStore()
 const { t } = useI18n()
@@ -33,6 +52,14 @@ const stats = useStatsStore()
 const settings = useSettingsStore()
 const balance = useBalanceStore()
 const topics = useTopicsStore()
+const safekeeping = useSafekeepingStore()
+
+/** What the backup suggestion says, when it says anything. */
+const nudgeLine = computed(() =>
+  safekeeping.nudge === 'stale'
+    ? t('backup.nudgeStale', { date: formatDate(safekeeping.lastBackupAt, language.code) })
+    : t('backup.nudgeNever'),
+)
 
 /** The shelf panel, and what it was opened on. Null when it is shut. */
 const editing = ref<ShelfTarget | null>(null)
@@ -56,8 +83,8 @@ const arrangeLabel = computed(() => {
 const hasKey = computed(() => settings.apiKey.trim().length > 0)
 const fileInput = ref<HTMLInputElement | null>(null)
 const backupInput = ref<HTMLInputElement | null>(null)
-const backupBusy = ref(false)
-const backupError = ref<string | null>(null)
+const backup = useBackupStore()
+const backupBusy = computed(() => backup.busy || backup.restoring)
 
 const sortOpen = ref(false)
 const sortWrap = ref<HTMLDivElement | null>(null)
@@ -86,12 +113,38 @@ function pickSort(value: LibrarySort): void {
   sortOpen.value = false
 }
 
+/** The archive button's menu: save a backup, or restore one. Same hanging rule as sort. */
+const backupOpen = ref(false)
+const backupWrap = ref<HTMLDivElement | null>(null)
+const backupMenu = ref<HTMLDivElement | null>(null)
+const backupShift = ref(0)
+
+function toggleBackup(): void {
+  backupOpen.value = !backupOpen.value
+  if (!backupOpen.value) return
+  backupShift.value = 0
+  void nextTick(() => {
+    const box = backupMenu.value?.getBoundingClientRect()
+    if (box) backupShift.value = shiftIntoView(box, window.innerWidth)
+  })
+}
+
+function pickBackup(kind: 'save' | 'restore'): void {
+  backupOpen.value = false
+  if (kind === 'save') void onExport()
+  else backupInput.value?.click()
+}
+
 function onDocumentClick(event: MouseEvent): void {
-  if (sortOpen.value && !sortWrap.value?.contains(event.target as Node)) sortOpen.value = false
+  const target = event.target as Node
+  if (sortOpen.value && !sortWrap.value?.contains(target)) sortOpen.value = false
+  if (backupOpen.value && !backupWrap.value?.contains(target)) backupOpen.value = false
 }
 
 function onDocumentKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') sortOpen.value = false
+  if (event.key !== 'Escape') return
+  sortOpen.value = false
+  backupOpen.value = false
 }
 
 onMounted(() => {
@@ -102,17 +155,74 @@ onMounted(() => {
   // Cached for a minute in the store, so walking in and out of a book does not
   // ask NanoGPT the same question five times.
   void balance.refresh()
+  void safekeeping.check()
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onDocumentKeydown)
 })
 
 onBeforeUnmount(() => {
+  // The Undo lives on this page; leaving it settles the removal.
+  void library.commitRemoval()
   document.removeEventListener('click', onDocumentClick)
   document.removeEventListener('keydown', onDocumentKeydown)
 })
 
 function openFilePicker(): void {
   fileInput.value?.click()
+}
+
+/** No books, or too few for a grid (DES-09): the shelf stands alone. */
+const empty = computed(() => library.loaded && library.books.length === 0)
+/** Flashcards due across every book: the library is where a daily review starts. */
+const cards = useCardsStore()
+void cards.load()
+const cardsDue = computed(() => cards.dueFor(null).length)
+const reviewLabel = computed(() =>
+  cardsDue.value > 0 ? t('library.reviewDue', { n: cardsDue.value }) : t('library.review'),
+)
+const full = computed(() => isFullLibrary(library.books.length))
+/** Nothing spent is not a figure worth showing a new reader (DES-08). */
+const anySpend = computed(() => spend.totalUsd > 0 || spend.hasUnpriced || spend.hasEstimated)
+
+/**
+ * Books can be dropped anywhere on the library, not only on the empty shelf's
+ * drop zone: dragging a file from a folder is how a lot of people add things,
+ * and a target that only exists when the shelf is empty is a target learnt once
+ * and then lost. Only files count — a dragged link or image from the page is
+ * not a book.
+ */
+const dropping = ref(false)
+let dragDepth = 0
+function carriesFiles(event: DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+}
+function onDragEnter(event: DragEvent): void {
+  if (!carriesFiles(event)) return
+  dragDepth += 1
+  dropping.value = true
+}
+function onDragOver(event: DragEvent): void {
+  if (!carriesFiles(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+}
+function onDragLeave(event: DragEvent): void {
+  if (!carriesFiles(event)) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dropping.value = false
+}
+async function onDrop(event: DragEvent): Promise<void> {
+  if (!carriesFiles(event)) return
+  event.preventDefault()
+  dragDepth = 0
+  dropping.value = false
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (files.length > 0) await library.importFiles(files)
+}
+
+const sampleFailed = ref(false)
+async function trySample(): Promise<void> {
+  sampleFailed.value = (await library.addSampleBook()) === null
 }
 
 async function onFilesSelected(event: Event): Promise<void> {
@@ -127,44 +237,37 @@ async function onRemove(id: string): Promise<void> {
   await library.removeBook(id)
 }
 
+const removedLine = computed(() =>
+  library.pendingRemoval ? t('library.removed', { title: library.pendingRemoval.book.title }) : '',
+)
+
 async function onExport(): Promise<void> {
-  backupBusy.value = true
-  backupError.value = null
-  try {
-    const blob = await exportLibrary()
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `bookworm-backup-${new Date().toISOString().slice(0, 10)}.zip`
-    anchor.click()
-    URL.revokeObjectURL(url)
-  } catch (error) {
-    backupError.value = error instanceof Error ? error.message : t('library.exportFailed')
-  } finally {
-    backupBusy.value = false
-  }
+  await backup.save(t('library.exportFailed'))
 }
 
+/** A backup is opened and planned, never applied, until the reader says so. */
 async function onImportBackup(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
-  backupBusy.value = true
-  backupError.value = null
-  try {
-    await importLibrary(file)
-    // Stores cache per-book state; a reload is the honest way to refresh everything.
-    window.location.reload()
-  } catch (error) {
-    backupError.value = error instanceof Error ? error.message : t('library.importFailed')
-    backupBusy.value = false
-  }
+  if (file) await backup.choose(file, t('library.importFailed'))
+}
+
+async function onConfirmRestore(): Promise<void> {
+  // Stores cache per-book state; a reload is the honest way to refresh everything.
+  if (await backup.confirm(t('library.importFailed'))) window.location.reload()
 }
 </script>
 
 <template>
-  <section class="library">
+  <section
+    class="library"
+    :class="{ dropping }"
+    @dragenter="onDragEnter"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
+  >
     <!-- No rule under the header while the shelf stands below it: the shelf's
          own heading already opens the section, and two lines read as a fence. -->
     <header class="library-header" :class="{ 'over-shelf': library.shelf.length > 0 }">
@@ -175,12 +278,20 @@ async function onImportBackup(event: Event): Promise<void> {
              only thing anyone wants from a number like that is a fresher
              one. -->
         <div class="ledger">
-          <p class="spend" data-testid="library-spend">
-            {{ t('library.totalSpent', { amount: formatUsd(spend.totalUsd, language.code) })
+          <p
+            v-if="anySpend"
+            class="spend"
+            data-testid="library-spend"
+            :title="spend.hasEstimated ? t('spend.estimated') : undefined"
+          >
+            {{
+              t('library.totalSpent', {
+                amount: `${spend.hasEstimated ? '≈' : ''}${formatUsd(spend.totalUsd, language.code)}`,
+              })
             }}<span v-if="spend.hasUnpriced">+</span>
           </p>
           <template v-if="hasKey">
-            <span class="ledger-dot" aria-hidden="true">·</span>
+            <span v-if="anySpend" class="ledger-dot" aria-hidden="true">·</span>
             <button
               type="button"
               class="balance"
@@ -218,6 +329,7 @@ async function onImportBackup(event: Event): Promise<void> {
           type="button"
           class="icon-btn"
           data-testid="view-toggle"
+          :disabled="!full"
           :aria-label="library.view === 'big' ? t('library.viewCompact') : t('library.viewBig')"
           :title="
             library.view === 'big' ? t('library.viewCompactShort') : t('library.viewBigShort')
@@ -233,6 +345,7 @@ async function onImportBackup(event: Event): Promise<void> {
           type="button"
           class="icon-btn"
           data-testid="arrange-toggle"
+          :disabled="!full"
           :aria-pressed="topics.grouped"
           :aria-label="arrangeLabel"
           :title="arrangeLabel"
@@ -240,12 +353,39 @@ async function onImportBackup(event: Event): Promise<void> {
         >
           <IconShelf class="ctl-icon-fixed" aria-hidden="true" />
         </button>
+        <!-- Flashcards, every book's: shown once there are any. -->
+        <button
+          v-if="cards.cards.length > 0"
+          type="button"
+          class="icon-btn review-btn"
+          data-testid="review-open"
+          :aria-label="reviewLabel"
+          :title="reviewLabel"
+          @click="ui.openReview(null)"
+        >
+          <IconCards class="ctl-icon-fixed" aria-hidden="true" />
+          <span v-if="cardsDue > 0" class="due-badge" data-testid="review-due">{{
+            cardsDue > 99 ? '99+' : cardsDue
+          }}</span>
+        </button>
         <!-- One question the shelf could not answer until now: "which book
              was that sentence in?" -->
         <button
           type="button"
           class="icon-btn"
+          data-testid="stats-open"
+          :disabled="empty"
+          :aria-label="t('library.stats')"
+          :title="t('library.stats')"
+          @click="ui.toggleOverlay('stats')"
+        >
+          <IconTally class="ctl-icon-fixed" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
           data-testid="shelf-search"
+          :disabled="empty"
           :aria-label="t('library.search')"
           :title="t('library.searchShort')"
           @click="ui.toggleOverlay('shelf')"
@@ -257,6 +397,7 @@ async function onImportBackup(event: Event): Promise<void> {
             type="button"
             class="icon-btn"
             data-testid="sort-button"
+            :disabled="!full"
             aria-haspopup="menu"
             :aria-expanded="sortOpen"
             :aria-label="t('library.sort')"
@@ -292,28 +433,57 @@ async function onImportBackup(event: Event): Promise<void> {
             </div>
           </Transition>
         </div>
-        <button
-          type="button"
-          class="icon-btn"
-          :disabled="backupBusy"
-          data-testid="export-library"
-          :aria-label="t('library.export')"
-          :title="t('library.export')"
-          @click="onExport"
-        >
-          <IconArchive dir="out" class="ctl-icon-fixed" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          :disabled="backupBusy"
-          data-testid="import-backup"
-          :aria-label="t('library.import')"
-          :title="t('library.import')"
-          @click="backupInput?.click()"
-        >
-          <IconArchive dir="in" class="ctl-icon-fixed" aria-hidden="true" />
-        </button>
+        <!-- Saving and restoring share one archive button, opening into two
+             worded choices: their two icons (a tray up, a tray down) could not
+             be told apart, and neither is something done every day (DES-11). -->
+        <div ref="backupWrap" class="sort-wrap">
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="backup-menu"
+            :disabled="backupBusy"
+            :aria-expanded="backupOpen"
+            aria-haspopup="menu"
+            :aria-label="t('library.backup')"
+            :title="t('library.backup')"
+            @click="toggleBackup"
+          >
+            <IconArchive dir="out" class="ctl-icon-fixed" aria-hidden="true" />
+          </button>
+          <Transition name="pop-fade">
+            <div
+              v-if="backupOpen"
+              ref="backupMenu"
+              class="sort-menu"
+              role="menu"
+              :aria-label="t('library.backup')"
+              :style="{ transform: `translateX(${backupShift}px)` }"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                class="sort-option"
+                data-testid="export-library"
+                :disabled="backupBusy || empty"
+                @click="pickBackup('save')"
+              >
+                <IconArchive dir="out" class="menu-icon" aria-hidden="true" />
+                {{ t('library.export') }}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="sort-option"
+                data-testid="import-backup"
+                :disabled="backupBusy"
+                @click="pickBackup('restore')"
+              >
+                <IconArchive dir="in" class="menu-icon" aria-hidden="true" />
+                {{ t('library.import') }}
+              </button>
+            </div>
+          </Transition>
+        </div>
         <input
           ref="backupInput"
           type="file"
@@ -326,7 +496,7 @@ async function onImportBackup(event: Event): Promise<void> {
       <input
         ref="fileInput"
         type="file"
-        accept=".pdf,.epub,application/pdf,application/epub+zip"
+        accept=".pdf,.epub,.txt,.md,.markdown,application/pdf,application/epub+zip,text/plain,text/markdown"
         multiple
         hidden
         data-testid="book-file-input"
@@ -335,7 +505,67 @@ async function onImportBackup(event: Event): Promise<void> {
     </header>
 
     <Transition name="panel-rise">
-      <p v-if="backupError" class="errors" role="alert">{{ backupError }}</p>
+      <aside v-if="safekeeping.nudge !== 'none'" class="safekeeping" data-testid="backup-nudge">
+        <p class="safekeeping-line">{{ nudgeLine }}</p>
+        <div class="safekeeping-actions">
+          <button
+            type="button"
+            class="btn-gold"
+            data-testid="backup-nudge-save"
+            :disabled="backupBusy"
+            @click="onExport"
+          >
+            {{ t('backup.save') }}
+          </button>
+          <button type="button" data-testid="backup-nudge-later" @click="safekeeping.dismiss()">
+            {{ t('backup.later') }}
+          </button>
+        </div>
+      </aside>
+    </Transition>
+    <Transition name="panel-rise">
+      <aside v-if="backup.ready" class="safekeeping" data-testid="backup-ready">
+        <p class="safekeeping-line">{{ t('backup.ready') }}</p>
+        <div class="safekeeping-actions">
+          <button
+            type="button"
+            class="btn-gold"
+            data-testid="backup-ready-save"
+            @click="backup.handOver()"
+          >
+            {{ t('backup.readySave') }}
+          </button>
+        </div>
+      </aside>
+    </Transition>
+    <Transition name="panel-rise">
+      <p v-if="backup.error" class="errors" role="alert">{{ backup.error }}</p>
+    </Transition>
+    <Transition name="panel-rise">
+      <aside
+        v-if="library.duplicates.length > 0"
+        class="safekeeping"
+        role="status"
+        data-testid="duplicate-notice"
+      >
+        <ul class="safekeeping-line duplicates">
+          <li v-for="copy in library.duplicates" :key="copy.fileName + copy.bookId">
+            {{ t('library.duplicate', { title: copy.title }) }}
+            <RouterLink :to="`/book/${copy.bookId}`" data-testid="duplicate-open">{{
+              t('library.duplicateOpen')
+            }}</RouterLink>
+          </li>
+        </ul>
+        <div class="safekeeping-actions">
+          <button
+            type="button"
+            data-testid="duplicate-dismiss"
+            @click="library.dismissDuplicates()"
+          >
+            {{ t('library.dismissErrors') }}
+          </button>
+        </div>
+      </aside>
     </Transition>
     <Transition name="panel-rise">
       <div v-if="library.errors.length > 0" class="errors" role="alert">
@@ -347,16 +577,58 @@ async function onImportBackup(event: Event): Promise<void> {
     </Transition>
 
     <Transition name="panel-rise">
-      <div v-if="library.loaded && library.books.length === 0" class="empty">
-        <p class="empty-line">{{ t('library.emptyLine') }}</p>
+      <div v-if="empty" class="empty" data-testid="library-empty">
+        <img class="empty-plate" :src="libraryPlate" alt="" width="1120" height="630" />
+        <h2 class="empty-line">{{ t('library.emptyTitle') }}</h2>
         <p class="empty-sub">{{ t('library.emptySub') }}</p>
+        <!-- The drop zone is also the button: a click opens the same picker
+             as the + above, so the biggest thing on the page does the one
+             thing there is to do. -->
+        <button
+          type="button"
+          class="drop-zone"
+          :class="{ active: dropping }"
+          data-testid="drop-zone"
+          :disabled="library.importing"
+          @click="openFilePicker"
+        >
+          <IconPlus class="drop-icon" aria-hidden="true" />
+          <span class="drop-line">{{ t('library.dropLine') }}</span>
+          <span class="drop-sub">{{ t('library.dropSub') }}</span>
+        </button>
+        <div class="empty-actions">
+          <button
+            type="button"
+            data-testid="try-sample"
+            :disabled="library.importing"
+            @click="trySample"
+          >
+            {{ t('library.trySample') }}
+          </button>
+          <button
+            type="button"
+            data-testid="restore-backup"
+            :disabled="backupBusy"
+            @click="backupInput?.click()"
+          >
+            {{ t('library.restoreBackup') }}
+          </button>
+        </div>
+        <p v-if="sampleFailed" class="errors" role="alert">{{ t('library.sampleFailed') }}</p>
       </div>
     </Transition>
 
     <!-- The book you left last, in front and turned to its cover; everything
          else on the go beside it, then the rest of the library, spine out. -->
     <Transition name="panel-rise">
-      <ReadingShelf v-if="library.shelf.length > 0" :books="library.shelf" />
+      <ReadingShelf
+        v-if="library.shelf.length > 0"
+        :books="library.shelf"
+        :full="full"
+        @remove="onRemove"
+        @toggle-finished="library.toggleFinished"
+        @shelves="editing = { kind: 'book', bookId: $event }"
+      />
     </Transition>
 
     <!-- A group rather than a plain list so a re-sort is something you can
@@ -364,7 +636,7 @@ async function onImportBackup(event: Event): Promise<void> {
          is the difference between "the shelf changed" and "these books moved". -->
     <!-- Shelves by topic: one labelled shelf per topic, a book on every shelf
          it belongs to, and the books on none at the end. -->
-    <template v-if="topics.grouped">
+    <template v-if="full && topics.grouped">
       <section
         v-for="shelf in topics.shelves"
         :key="shelf.topic ?? '\u0000loose'"
@@ -415,7 +687,7 @@ async function onImportBackup(event: Event): Promise<void> {
       </button>
     </template>
     <TransitionGroup
-      v-else
+      v-else-if="full"
       tag="div"
       name="shelf-card"
       class="shelf"
@@ -434,6 +706,27 @@ async function onImportBackup(event: Event): Promise<void> {
     </TransitionGroup>
     <Transition name="veil-fade">
       <ShelfEditor v-if="editing" :target="editing" @close="editing = null" />
+    </Transition>
+    <Transition name="veil-fade">
+      <RestoreConfirm
+        v-if="backup.pending"
+        :pending="backup.pending"
+        :restoring="backup.restoring"
+        @confirm="onConfirmRestore"
+        @cancel="backup.cancel()"
+      />
+    </Transition>
+    <Transition name="panel-rise">
+      <UndoToast
+        v-if="library.pendingRemoval"
+        :key="library.pendingRemoval.book.id"
+        data-testid="undo-remove"
+        :message="removedLine"
+        :detail="library.pendingRemoval.carriesWork ? t('library.removedWork') : undefined"
+        :action-label="t('library.undo')"
+        :duration="UNDO_WINDOW_MS"
+        @action="library.undoRemove()"
+      />
     </Transition>
   </section>
 </template>
@@ -525,6 +818,25 @@ async function onImportBackup(event: Event): Promise<void> {
   color: var(--gold);
   border-color: var(--hair);
 }
+/* How many cards are due, pinned to the cards' corner. */
+.review-btn {
+  position: relative;
+}
+.due-badge {
+  position: absolute;
+  top: -0.25rem;
+  inset-inline-end: -0.3rem;
+  min-width: 1.05rem;
+  height: 1.05rem;
+  padding: 0 0.25rem;
+  border-radius: 0.6rem;
+  background: var(--gold);
+  color: var(--gold-ink);
+  font-family: var(--font-mono);
+  font-size: 0.55rem;
+  line-height: 1.05rem;
+  text-align: center;
+}
 /* The one action a shelf with no books on it needs: gold, like the plate in
    the reader, and half again the size of its neighbours so the row has an
    obvious first move. */
@@ -605,6 +917,7 @@ async function onImportBackup(event: Event): Promise<void> {
   font-size: 0.62rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
+  white-space: nowrap;
   color: var(--text-dim);
 }
 .sort-option:hover {
@@ -614,10 +927,59 @@ async function onImportBackup(event: Event): Promise<void> {
 .sort-option[aria-checked='true'] {
   color: var(--gold);
 }
+.sort-option:disabled {
+  opacity: 0.45;
+  cursor: default;
+  background: transparent;
+  color: var(--text-dim);
+}
+.menu-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--gold);
+}
 .sort-tick {
   width: 0.8em;
   font-size: 0.55rem;
   color: var(--gold);
+}
+/* The backup suggestion: a note pinned to the shelf, not an alarm. */
+.safekeeping {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem 1.4rem;
+  margin: 1.2rem 0 1.4rem;
+  padding: 0.85rem 1.1rem;
+  /* A bookplate's double rule rather than a stripe down one side. */
+  border: 1px solid var(--hair);
+  outline: 1px solid var(--hair-soft);
+  outline-offset: 3px;
+  border-radius: 1px;
+  background: var(--bg-panel);
+}
+.safekeeping-line {
+  flex: 1 1 22rem;
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.98rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+.safekeeping-actions {
+  display: flex;
+  gap: 0.6rem;
+}
+.duplicates {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+.duplicates a {
+  margin-inline-start: 0.4em;
+  color: var(--gold-ink);
 }
 .errors {
   border: 1px solid var(--danger);
@@ -701,18 +1063,81 @@ async function onImportBackup(event: Event): Promise<void> {
   color: var(--gold);
 }
 .empty {
-  margin-top: 4rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 1.5rem auto 0;
+  max-width: 40rem;
   text-align: center;
+}
+.empty-plate {
+  /* Wide, and wider than the words under it: the engraving is the welcome. */
+  width: min(40rem, 92vw);
+  height: auto;
+  margin: 0 0 1.2rem;
+  opacity: 0.94;
 }
 .empty-line {
   font-family: var(--font-serif);
-  font-size: 1.25rem;
-  margin: 0 0 0.4rem;
+  font-weight: 500;
+  font-size: 1.6rem;
+  margin: 0 0 0.35rem;
 }
 .empty-sub {
-  margin: 0;
+  margin: 0 0 1.8rem;
   font-style: italic;
   color: var(--text-faint);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
+}
+.drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  padding: 2rem 1.5rem;
+  background: transparent;
+  border: 1px dashed var(--gold-deep);
+  border-radius: 4px;
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+.drop-zone:hover,
+.drop-zone:focus-visible,
+.drop-zone.active {
+  border-color: var(--gold);
+  border-style: solid;
+  background: rgba(240, 174, 47, 0.06);
+}
+.drop-icon {
+  width: 1.6rem;
+  height: 1.6rem;
+  color: var(--gold);
+}
+.drop-line {
+  font-family: var(--font-serif);
+  font-size: 1.15rem;
+}
+.drop-sub {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+}
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 1.2rem;
+}
+/* A file held over any part of the library: the page says it will take it. */
+.library.dropping {
+  outline: 1px dashed var(--gold);
+  outline-offset: 0.6rem;
+  border-radius: 4px;
 }
 </style>

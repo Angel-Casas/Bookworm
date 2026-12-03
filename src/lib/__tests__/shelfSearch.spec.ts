@@ -149,11 +149,11 @@ describe('shelveHits', () => {
   const books = [book('carol', ['Fiction']), book('frank', ['Fiction', 'Gothic']), book('walden')]
 
   it('files hits under their book and books under their shelves', () => {
-    const shelves = shelveHits(books, [hit('1', 'carol'), hit('2', 'frank'), hit('3', 'frank')], [
-      'Fiction',
-      'Gothic',
-      'Philosophy',
-    ])
+    const shelves = shelveHits(
+      books,
+      [hit('1', 'carol'), hit('2', 'frank'), hit('3', 'frank')],
+      ['Fiction', 'Gothic', 'Philosophy'],
+    )
     expect(shelves.map((s) => s.topic)).toEqual(['Fiction', 'Gothic'])
     // More answers first.
     expect(shelves[0]?.books.map((b) => b.book.id)).toEqual(['frank', 'carol'])

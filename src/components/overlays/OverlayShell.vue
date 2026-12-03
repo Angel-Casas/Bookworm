@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import OrnateFrame from '@/components/ui/OrnateFrame.vue'
 
 defineProps<{ title: string; wide?: boolean; widest?: boolean }>()
@@ -10,11 +11,22 @@ function onKey(event: KeyboardEvent): void {
 }
 
 onMounted(() => window.addEventListener('keydown', onKey))
+
+/** Keyboard stays in the dialog; the nav's ✕ that closes it counts as inside. */
+const rootRef = ref<HTMLElement | null>(null)
+useFocusTrap(rootRef, { outside: '[data-testid^="nav-"][aria-expanded="true"]' })
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
-  <div class="overlay-root" role="dialog" aria-modal="true" :aria-label="title">
+  <div
+    ref="rootRef"
+    class="overlay-root"
+    role="dialog"
+    aria-modal="true"
+    :aria-label="title"
+    tabindex="-1"
+  >
     <div class="overlay-scrim" @click="emit('close')"></div>
     <OrnateFrame class="overlay-panel" :class="{ wide, widest }">
       <header class="overlay-head">
@@ -29,6 +41,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
+/* Focused only as a last resort (useFocusTrap) — a ring round the whole
+   dialog would point at nothing. */
+.overlay-root:focus {
+  outline: none;
+}
 .overlay-root {
   position: fixed;
   inset: 0;

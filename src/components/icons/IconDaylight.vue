@@ -18,7 +18,7 @@ defineProps<{ mode: 'light' | 'dark' }>()
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <template v-if="mode === 'light'">
       <circle cx="12" cy="12" r="4.6" fill="currentColor" />
-      <g stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+      <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
         <path
           d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4L17 7M7 17l-1.6 1.6"
         />

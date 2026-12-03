@@ -68,8 +68,12 @@ const { t } = useI18n()
   color: var(--gold);
 }
 .lang.active {
-  border-color: var(--gold-deep);
-  box-shadow: inset 2px 0 0 var(--gold);
+  border-color: var(--gold);
+  /* Chosen: a second rule just inside the first, like a bookplate's — more
+     than colour, and no stripe down one side. */
+  box-shadow:
+    inset 0 0 0 2px var(--bg-panel),
+    inset 0 0 0 3px var(--gold-deep);
 }
 .lang.active .code {
   color: var(--gold);

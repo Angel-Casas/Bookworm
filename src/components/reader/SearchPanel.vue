@@ -4,6 +4,8 @@ import IconClose from '@/components/icons/IconClose.vue'
 import { useI18n } from '@/i18n'
 import { searchSections, type SearchMatch } from '@/lib/search'
 import { getBookSections } from '@/services/bookText'
+import { sectionNamingIn } from '@/i18n/bundles'
+import { useLanguageStore } from '@/stores/language'
 import type { BookMeta } from '@/lib/types'
 
 const props = defineProps<{ book: BookMeta; blob: Blob }>()
@@ -27,7 +29,12 @@ async function runSearch(): Promise<void> {
   searching.value = true
   error.value = null
   try {
-    const sections = await getBookSections(props.book.id, props.book.format, props.blob)
+    const sections = await getBookSections(
+      props.book.id,
+      props.book.format,
+      props.blob,
+      sectionNamingIn(useLanguageStore().code, props.book.title),
+    )
     results.value = searchSections(sections, text)
     lastQuery.value = text
     searched.value = true
@@ -40,7 +47,7 @@ async function runSearch(): Promise<void> {
 </script>
 
 <template>
-  <aside class="search-panel" data-testid="search-panel" aria-label="Search in book">
+  <aside class="search-panel" data-testid="search-panel" :aria-label="t('search.title')">
     <header>
       <strong>{{ t('search.title') }}</strong>
       <button

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   bindingColors,
+  clothCover,
+  stampSize,
   contrast,
   findMotif,
   fitTitle,
@@ -11,6 +13,7 @@ import {
   spineColors,
   spineTitle,
   spineWidth,
+  toCss,
   type PixelGrid,
   type Rgb,
 } from '../spine'
@@ -198,5 +201,50 @@ describe('bindingColors', () => {
       const colors = bindingColors(id)
       expect(contrast(colors.ink, colors.ground)).toBeGreaterThanOrEqual(4.5)
     }
+  })
+})
+
+describe('clothCover', () => {
+  const ids = Array.from({ length: 60 }, (_, i) => `book-${i}`)
+
+  it("is the same cloth as the book's spine, every time", () => {
+    for (const id of ids.slice(0, 10)) {
+      expect(clothCover(id).ground).toBe(toCss(bindingColors(id).ground))
+      expect(clothCover(id)).toEqual(clothCover(id))
+    }
+  })
+
+  it('stamps a title that can be read on every cloth', () => {
+    const parse = (css: string) => {
+      const [r, g, b] = css.match(/\d+/g)!.map(Number) as [number, number, number]
+      return { r, g, b }
+    }
+    for (const id of ids) {
+      const cover = clothCover(id)
+      expect(contrast(parse(cover.foil), parse(cover.ground))).toBeGreaterThanOrEqual(3)
+    }
+  })
+
+  it('uses gold on the dark cloths and a blind stamp on the pale ones', () => {
+    const foils = new Set(ids.map((id) => clothCover(id).foil))
+    expect(foils.size).toBeGreaterThan(1)
+  })
+})
+
+describe('stampSize', () => {
+  it('sets a short title large', () => {
+    expect(stampSize('Emma')).toBe(11)
+  })
+
+  it('makes room for the longest word on one line', () => {
+    // 11 capitals at 0.8 of the size inside 74% of the width.
+    expect(stampSize('Middlemarch')).toBeLessThanOrEqual(74 / (11 * 0.8))
+    expect(stampSize('Notes from Underground')).toBeLessThanOrEqual(74 / (11 * 0.8))
+  })
+
+  it('sets a long title smaller, but never too small to read', () => {
+    const long = stampSize('A Treatise on the Astrolabe, Addressed to His Son Lowys')
+    expect(long).toBeLessThan(stampSize('Walden'))
+    expect(stampSize('Supercalifragilisticexpialidocious and Other Words')).toBe(5.5)
   })
 })

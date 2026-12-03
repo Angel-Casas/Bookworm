@@ -70,7 +70,7 @@ describe('flatten', () => {
   it('lays a half-transparent white over coal and lands between them', () => {
     const result = flatten(parseColor('rgba(255,255,255,0.5)')!, parseColor(NIGHT_BG)!)
     expect(result.a).toBe(1)
-    expect(result.r).toBeCloseTo(138.5, 1)
+    expect(result.r).toBeCloseTo((255 + parseColor(NIGHT_BG)!.r) / 2, 1)
   })
 })
 

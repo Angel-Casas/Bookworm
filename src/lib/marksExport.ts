@@ -62,7 +62,7 @@ export function marksFilename(title: string, suffix = 'marks'): string {
 }
 
 /** Quote a passage without letting it become markup of its own. */
-function blockquote(text: string): string {
+export function blockquote(text: string): string {
   return text
     .replace(/\r\n?/gu, '\n')
     .split('\n')

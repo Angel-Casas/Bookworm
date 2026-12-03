@@ -19,9 +19,11 @@
  * and the measuring of real elements belongs to the reader.
  */
 
-/** The night page's own ground and default ink. */
-export const NIGHT_BG = '#16171a'
-export const NIGHT_INK = '#e2ddd2'
+/** The night page's own ground and default ink: warm coal and old paper, not
+ *  black and white — the same palette as the shelf, with the lights down
+ *  (DES-06). Mirrored as --paper-dark / --ink-on-night in assets/main.css. */
+export const NIGHT_BG = '#15130f'
+export const NIGHT_INK = '#d9d0bf'
 
 /** What a link is drawn in when the page is dark. */
 export const NIGHT_LINK = '#f0ae2f'

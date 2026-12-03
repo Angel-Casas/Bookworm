@@ -3,9 +3,7 @@ import { escapeHtml, renderInline, renderMarkdown } from '../markdown'
 
 describe('escaping', () => {
   it('neutralises every character that could open a tag', () => {
-    expect(escapeHtml(`<script>alert("x")&'`)).toBe(
-      '&lt;script&gt;alert(&quot;x&quot;)&amp;&#39;',
-    )
+    expect(escapeHtml(`<script>alert("x")&'`)).toBe('&lt;script&gt;alert(&quot;x&quot;)&amp;&#39;')
   })
 
   it('escapes model output before any markup is added', () => {
@@ -45,9 +43,7 @@ describe('inline', () => {
 describe('blocks', () => {
   it('renders a bullet list as a list, not a run-on line', () => {
     const html = renderMarkdown('Themes:\n- loss\n- memory\n- the sea')
-    expect(html).toBe(
-      '<p>Themes:</p><ul><li>loss</li><li>memory</li><li>the sea</li></ul>',
-    )
+    expect(html).toBe('<p>Themes:</p><ul><li>loss</li><li>memory</li><li>the sea</li></ul>')
   })
 
   it('renders a numbered list', () => {

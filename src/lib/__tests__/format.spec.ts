@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  formatBytes,
   formatCount,
+  formatDate,
   formatDuration,
   formatMoney,
   formatPrice,
+  formatWholeMoney,
   formatPercent,
   plural,
   pluralCategory,
@@ -127,5 +130,47 @@ describe('formatPrice', () => {
 
   it('takes its shape from the reader’s language', () => {
     expect(formatPrice(0.035, 'de')).toMatch(/0,04/)
+  })
+})
+
+describe('formatDate', () => {
+  const at = Date.UTC(2026, 10, 21, 12)
+  it("writes the day in the reader's language", () => {
+    expect(formatDate(at, 'en')).toBe('Nov 21, 2026')
+    expect(formatDate(at, 'de')).toBe('21.11.2026')
+  })
+  it('has a placeholder for no date', () => {
+    expect(formatDate(null, 'en')).toBe('—')
+  })
+})
+
+describe('formatWholeMoney', () => {
+  it('has no cents', () => {
+    expect(formatWholeMoney(1, 'en')).toBe('$1')
+    expect(formatWholeMoney(1, 'de')).toMatch(/^1\s\$$/u)
+  })
+
+  it('refuses nonsense', () => {
+    expect(formatWholeMoney(-1, 'en')).toBe('—')
+    expect(formatWholeMoney(Number.NaN, 'en')).toBe('—')
+  })
+})
+
+describe('formatBytes', () => {
+  it('picks the unit and keeps one decimal only for small figures', () => {
+    expect(formatBytes(512, 'en')).toBe('512 byte')
+    expect(formatBytes(412_000_000, 'en')).toBe('412 MB')
+    expect(formatBytes(1_234_000_000, 'en')).toBe('1.2 GB')
+    expect(formatBytes(0, 'en')).toBe('0 byte')
+  })
+
+  it("in the reader's language", () => {
+    // German puts a no-break space before the unit.
+    expect(formatBytes(1_234_000_000, 'de').replace(/\s/g, ' ')).toBe('1,2 GB')
+  })
+
+  it('refuses nonsense', () => {
+    expect(formatBytes(-1, 'en')).toBe('—')
+    expect(formatBytes(Number.NaN, 'en')).toBe('—')
   })
 })

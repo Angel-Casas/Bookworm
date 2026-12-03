@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useSwingers } from '@/composables/useSwingers'
+import LandingDefs from '@/components/landing/LandingDefs.vue'
+import { LANDING_BEATS } from '@/components/landing/landingBeats'
+import { useUiStore } from '@/stores/ui'
 /**
  * "Filigrana" — the landing page is a scroll-scrubbed film dressed as a
  * jeweler's vitrine: fine gold frames, an endless-knot medallion, charm
@@ -25,11 +29,13 @@ import {
 } from '@/lib/reel'
 
 const { t } = useI18n()
+const ui = useUiStore()
 
 const film = ref<HTMLVideoElement | null>(null)
 const reelRoot = ref<HTMLDivElement | null>(null)
 const trackEl = ref<HTMLDivElement | null>(null)
 const beatRefs = ref<Record<string, HTMLElement | null>>({})
+const swingers = useSwingers(reelRoot)
 
 const staticMode = ref(false)
 const veiled = ref(true)
@@ -101,7 +107,7 @@ function frame(ts: number): void {
     video.currentTime = Math.min(Math.max(quantized, 0), duration - 0.05)
   }
   render(shown)
-  stepSwingers(dt)
+  swingers.step(dt)
   rafId = requestAnimationFrame(frame)
 }
 
@@ -116,99 +122,6 @@ function reveal(): void {
 function goStatic(): void {
   staticMode.value = true
   veiled.value = false
-}
-
-/**
- * Hanging things obey the cursor: each charm (and the hero medallion) is a
- * tiny damped pendulum. When the pointer drifts near, it pushes the bob away
- * like a physical object; the spring swings it back with decaying oscillation.
- * theta/omega are integrated per frame in the existing rAF loop.
- */
-interface Swinger {
-  el: HTMLElement
-  sect: HTMLElement | null
-  theta: number
-  omega: number
-  spring: number
-  damping: number
-  push: number
-  radius: number
-  maxTheta: number
-}
-let swingers: Swinger[] = []
-let mouseX = -1e4
-let mouseY = -1e4
-
-function onMouseMove(event: MouseEvent): void {
-  mouseX = event.clientX
-  mouseY = event.clientY
-}
-
-function collectSwingers(): void {
-  const root = reelRoot.value
-  if (!root) return
-  const charms = Array.from(root.querySelectorAll<HTMLElement>('.charm .sw')).map((el) => ({
-    el,
-    sect: el.closest('section'),
-    theta: 0,
-    omega: 0,
-    spring: 64,
-    damping: 1.7,
-    push: 20,
-    radius: 90,
-    maxTheta: 0.5,
-  }))
-  const pend = root.querySelector<HTMLElement>('.pend')
-  swingers = pend
-    ? [
-        ...charms,
-        {
-          el: pend,
-          sect: pend.closest('section'),
-          theta: 0,
-          omega: 0,
-          spring: 22,
-          damping: 1.0,
-          push: 3,
-          radius: 170,
-          maxTheta: 0.13,
-        },
-      ]
-    : charms
-}
-
-function stepSwingers(dt: number): void {
-  const pdt = Math.min(dt, 0.05)
-  for (const s of swingers) {
-    if (s.sect?.dataset.state === 'in') {
-      const rect = s.el.getBoundingClientRect()
-      const bobX = rect.left + rect.width / 2
-      const bobY = rect.top + rect.height * 0.7
-      const dx = bobX - mouseX
-      const dy = bobY - mouseY
-      const dist = Math.hypot(dx, dy)
-      if (dist < s.radius && dist > 0.001) {
-        const falloff = 1 - dist / s.radius
-        s.omega += Math.sign(dx || 1) * s.push * falloff * falloff * pdt
-      }
-    }
-    s.omega += (-s.spring * s.theta - s.damping * s.omega) * pdt
-    s.theta += s.omega * pdt
-    if (s.theta > s.maxTheta) {
-      s.theta = s.maxTheta
-      if (s.omega > 0) s.omega = 0
-    } else if (s.theta < -s.maxTheta) {
-      s.theta = -s.maxTheta
-      if (s.omega < 0) s.omega = 0
-    }
-    if (Math.abs(s.theta) > 0.0004 || Math.abs(s.omega) > 0.0004) {
-      s.el.style.transform = `rotate(${((s.theta * 180) / Math.PI).toFixed(3)}deg)`
-    } else if (s.el.style.transform) {
-      s.el.style.transform = ''
-      s.theta = 0
-      s.omega = 0
-    }
-  }
 }
 
 /** A word-art title that fails to load (e.g. not yet exported) collapses quietly. */
@@ -257,8 +170,7 @@ onMounted(() => {
   }, 9000)
 
   window.addEventListener('resize', layoutTrack)
-  window.addEventListener('mousemove', onMouseMove, { passive: true })
-  collectSwingers()
+  swingers.collect()
   layoutTrack()
   rafId = requestAnimationFrame(frame)
 })
@@ -269,218 +181,13 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(rafId)
   if (revealTimer) clearTimeout(revealTimer)
   window.removeEventListener('resize', layoutTrack)
-  window.removeEventListener('mousemove', onMouseMove)
 })
 </script>
 
 <template>
   <div ref="reelRoot" class="reel" :class="{ static: staticMode }">
-    <!-- goldwork catalog: key-fret corner + eight charm emblems, fine gold line-work -->
-    <svg width="0" height="0" class="defs" aria-hidden="true">
-      <defs>
-        <symbol id="fret" viewBox="0 0 48 48">
-          <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-            <path
-              pathLength="1"
-              stroke="#d1921e"
-              stroke-width="1.3"
-              style="stroke-dasharray: 1; stroke-dashoffset: var(--f1, 0)"
-              d="M48 2.5H10.5Q2.5 2.5 2.5 10.5V48"
-            />
-            <path
-              pathLength="1"
-              stroke="#8a5f18"
-              stroke-width="1"
-              style="stroke-dasharray: 1; stroke-dashoffset: var(--f2, 0)"
-              d="M48 8.5H14v5.5M8.5 48V14h5.5"
-            />
-            <path
-              pathLength="1"
-              stroke="#d1921e"
-              stroke-width="1.1"
-              style="stroke-dasharray: 1; stroke-dashoffset: var(--f3, 0)"
-              d="M14 14h9v6h-5.2v-3.2"
-            />
-            <path
-              pathLength="1"
-              stroke="#f0ae2f"
-              stroke-width="1"
-              style="stroke-dasharray: 1; stroke-dashoffset: var(--f4, 0)"
-              d="M25.5 21.5q7 1.8 9.8 8M28 23q3.5-3.2 8-3.4M23 26q-.4 4.8 2.8 8.6"
-            />
-          </g>
-        </symbol>
-        <symbol id="em-import" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <g
-            fill="none"
-            stroke="#f0ae2f"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <rect x="13.5" y="22" width="13" height="12" rx="1.2" />
-            <path d="M17 22v12M20.5 26h4M20.5 29h4" />
-          </g>
-        </symbol>
-        <symbol id="em-read" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <g
-            fill="none"
-            stroke="#f0ae2f"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M14.5 26h11l-2.6-6.5h-5.8z M20 26v5.5M16 33.5h8" />
-          </g>
-        </symbol>
-        <symbol id="em-context" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <g
-            fill="none"
-            stroke="#f0ae2f"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M14 20.5v15M26 20.5v15M10.5 28q4.75-2.6 9.5 0t9.5 0" />
-          </g>
-        </symbol>
-        <symbol id="em-ink" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <g
-            fill="none"
-            stroke="#f0ae2f"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M13.5 34h13M16.5 30v-7.5M20 30V18.5M23.5 30v-6" />
-          </g>
-        </symbol>
-        <symbol id="em-minds" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <g fill="none" stroke="#f0ae2f" stroke-width="1.4">
-            <circle cx="20" cy="20.8" r="2.3" />
-            <circle cx="13" cy="25.9" r="2.3" />
-            <circle cx="15.7" cy="34.2" r="2.3" />
-            <circle cx="24.3" cy="34.2" r="2.3" />
-            <circle cx="27" cy="25.9" r="2.3" />
-          </g>
-          <circle cx="20" cy="28.2" r="1.2" fill="#f0ae2f" />
-        </symbol>
-        <symbol id="em-ask" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <path
-            d="M15.8 24.5a4.4 4.4 0 1 1 6.9 3.6q-2.7 1.7-2.7 3.9"
-            fill="none"
-            stroke="#f0ae2f"
-            stroke-width="1.7"
-            stroke-linecap="round"
-          />
-          <circle cx="20" cy="35.2" r="1.4" fill="#f0ae2f" />
-        </symbol>
-        <symbol id="em-price" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <g fill="none" stroke="#f0ae2f" stroke-width="1.5" stroke-linejoin="round">
-            <circle cx="20" cy="28" r="8.2" />
-            <rect x="16.6" y="24.6" width="6.8" height="6.8" />
-          </g>
-        </symbol>
-        <symbol id="em-final" viewBox="0 0 40 48">
-          <g
-            fill="none"
-            stroke="#d1921e"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="20" cy="5" r="2.8" />
-            <path d="M20 7.8v4.7" />
-            <circle cx="20" cy="28" r="15.5" />
-          </g>
-          <path
-            d="M27.5 28a7.5 7.5 0 1 1-7.5-7.5 4.5 4.5 0 1 1 0 9 1.9 1.9 0 1 1 0-3.8"
-            fill="none"
-            stroke="#f0ae2f"
-            stroke-width="1.6"
-            stroke-linecap="round"
-          />
-          <circle cx="27.5" cy="28" r="1.5" fill="#f0ae2f" />
-        </symbol>
-      </defs>
-    </svg>
+    <!-- goldwork catalog: key-fret corner + eight charm emblems (LandingDefs) -->
+    <LandingDefs />
 
     <div v-if="veiled" class="veil" aria-hidden="true">
       <div class="veil-mark">Bookworm</div>
@@ -507,12 +214,7 @@ onBeforeUnmount(() => {
           preload="auto"
           :poster="asset('landing/poster.jpg')"
         ></video>
-        <img
-          v-else
-          class="poster"
-          :src="asset('landing/poster.jpg')"
-          :alt="t('landing.filmAlt')"
-        />
+        <img v-else class="poster" :src="asset('landing/poster.jpg')" :alt="t('landing.filmAlt')" />
 
         <!-- I — the medallion descends -->
         <section :ref="setBeatRef('hero')" class="beat st-hero" data-state="out">
@@ -645,10 +347,23 @@ onBeforeUnmount(() => {
           <span class="cue">{{ t('landing.descend') }}</span>
         </section>
 
-        <!-- II -->
-        <section :ref="setBeatRef('import')" class="beat side-l" data-state="out" style="--y: 36%">
+        <!-- II–VII: one engraving and a line each (components/landing/landingBeats) -->
+        <section
+          v-for="beat in LANDING_BEATS"
+          :key="beat.id"
+          :ref="setBeatRef(beat.id)"
+          class="beat"
+          :class="beat.side"
+          data-state="out"
+          :style="beat.y ? { '--y': beat.y } : undefined"
+        >
           <div class="frame">
-            <img class="wordart" :src="asset('landing/Library.png')" alt="Library" @error="hideArt" />
+            <img
+              class="wordart"
+              :src="asset(`landing/${beat.art}`)"
+              :alt="beat.alt"
+              @error="hideArt"
+            />
             <svg class="fc c1" aria-hidden="true"><use href="#fret" /></svg>
             <svg class="fc c2" aria-hidden="true"><use href="#fret" /></svg>
             <svg class="fc c3" aria-hidden="true"><use href="#fret" /></svg>
@@ -661,149 +376,10 @@ onBeforeUnmount(() => {
             <i class="dot dot-l" aria-hidden="true"></i><i class="dot dot-r" aria-hidden="true"></i>
             <h2 class="aph">
               <span class="l">
-                <SwashText
-                  :text="t('landing.importHead')"
-                  :word="t('landing.importWord')"
-                  path="M3 6.8Q26 3.2 51 5.6T97 4.6"
-                />
+                <SwashText :text="t(beat.head)" :word="t(beat.word)" :path="beat.swash" />
               </span>
             </h2>
-            <p class="bd">{{ t('landing.importBody') }}</p>
-          </div>
-        </section>
-
-        <!-- III -->
-        <section :ref="setBeatRef('read')" class="beat side-r" data-state="out" style="--y: 60%">
-          <div class="frame">
-            <img class="wordart" :src="asset('landing/Dream.png')" alt="Dream" @error="hideArt" />
-            <svg class="fc c1" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c2" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c3" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c4" aria-hidden="true"><use href="#fret" /></svg>
-            <i class="hl hl-t1" aria-hidden="true"></i><i class="hl hl-t2" aria-hidden="true"></i>
-            <i class="hl hl-b1" aria-hidden="true"></i><i class="hl hl-b2" aria-hidden="true"></i>
-            <i class="hl hl-l1" aria-hidden="true"></i><i class="hl hl-l2" aria-hidden="true"></i>
-            <i class="hl hl-r1" aria-hidden="true"></i><i class="hl hl-r2" aria-hidden="true"></i>
-            <i class="dot dot-t" aria-hidden="true"></i><i class="dot dot-b" aria-hidden="true"></i>
-            <i class="dot dot-l" aria-hidden="true"></i><i class="dot dot-r" aria-hidden="true"></i>
-            <h2 class="aph">
-              <span class="l">
-                <SwashText
-                  :text="t('landing.readHead')"
-                  :word="t('landing.readWord')"
-                  path="M3 6.2Q30 3.8 55 5.8T97 4.2"
-                />
-              </span>
-            </h2>
-            <p class="bd">{{ t('landing.readBody') }}</p>
-          </div>
-        </section>
-
-        <!-- IV -->
-        <section :ref="setBeatRef('context')" class="beat side-l" data-state="out" style="--y: 28%">
-          <div class="frame">
-            <img class="wordart" :src="asset('landing/Adventure.png')" alt="Adventure" @error="hideArt" />
-            <svg class="fc c1" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c2" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c3" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c4" aria-hidden="true"><use href="#fret" /></svg>
-            <i class="hl hl-t1" aria-hidden="true"></i><i class="hl hl-t2" aria-hidden="true"></i>
-            <i class="hl hl-b1" aria-hidden="true"></i><i class="hl hl-b2" aria-hidden="true"></i>
-            <i class="hl hl-l1" aria-hidden="true"></i><i class="hl hl-l2" aria-hidden="true"></i>
-            <i class="hl hl-r1" aria-hidden="true"></i><i class="hl hl-r2" aria-hidden="true"></i>
-            <i class="dot dot-t" aria-hidden="true"></i><i class="dot dot-b" aria-hidden="true"></i>
-            <i class="dot dot-l" aria-hidden="true"></i><i class="dot dot-r" aria-hidden="true"></i>
-            <h2 class="aph">
-              <span class="l">
-                <SwashText
-                  :text="t('landing.contextHead')"
-                  :word="t('landing.contextWord')"
-                  path="M3 5.6Q28 3 52 5.4T97 4.8"
-                />
-              </span>
-            </h2>
-            <p class="bd">{{ t('landing.contextBody') }}</p>
-          </div>
-        </section>
-
-        <!-- V -->
-        <section :ref="setBeatRef('ink')" class="beat side-r" data-state="out" style="--y: 64%">
-          <div class="frame">
-            <img class="wordart" :src="asset('landing/Ink.png')" alt="Ink" @error="hideArt" />
-            <svg class="fc c1" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c2" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c3" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c4" aria-hidden="true"><use href="#fret" /></svg>
-            <i class="hl hl-t1" aria-hidden="true"></i><i class="hl hl-t2" aria-hidden="true"></i>
-            <i class="hl hl-b1" aria-hidden="true"></i><i class="hl hl-b2" aria-hidden="true"></i>
-            <i class="hl hl-l1" aria-hidden="true"></i><i class="hl hl-l2" aria-hidden="true"></i>
-            <i class="hl hl-r1" aria-hidden="true"></i><i class="hl hl-r2" aria-hidden="true"></i>
-            <i class="dot dot-t" aria-hidden="true"></i><i class="dot dot-b" aria-hidden="true"></i>
-            <i class="dot dot-l" aria-hidden="true"></i><i class="dot dot-r" aria-hidden="true"></i>
-            <h2 class="aph">
-              <span class="l">
-                <SwashText
-                  :text="t('landing.groundHead')"
-                  :word="t('landing.groundWord')"
-                  path="M4 6.5Q35 3.5 60 5.5T96 4.4"
-                />
-              </span>
-            </h2>
-            <p class="bd">{{ t('landing.groundBody') }}</p>
-          </div>
-        </section>
-
-        <!-- VI -->
-        <section :ref="setBeatRef('models')" class="beat low-l" data-state="out">
-          <div class="frame">
-            <img class="wordart" :src="asset('landing/Lens.png')" alt="Lens" @error="hideArt" />
-            <svg class="fc c1" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c2" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c3" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c4" aria-hidden="true"><use href="#fret" /></svg>
-            <i class="hl hl-t1" aria-hidden="true"></i><i class="hl hl-t2" aria-hidden="true"></i>
-            <i class="hl hl-b1" aria-hidden="true"></i><i class="hl hl-b2" aria-hidden="true"></i>
-            <i class="hl hl-l1" aria-hidden="true"></i><i class="hl hl-l2" aria-hidden="true"></i>
-            <i class="hl hl-r1" aria-hidden="true"></i><i class="hl hl-r2" aria-hidden="true"></i>
-            <i class="dot dot-t" aria-hidden="true"></i><i class="dot dot-b" aria-hidden="true"></i>
-            <i class="dot dot-l" aria-hidden="true"></i><i class="dot dot-r" aria-hidden="true"></i>
-            <h2 class="aph">
-              <span class="l">
-                <SwashText
-                  :text="t('landing.mindsHead')"
-                  :word="t('landing.mindsWord')"
-                  path="M3 6Q27 3.4 53 5.7T97 4.3"
-                />
-              </span>
-            </h2>
-            <p class="bd">{{ t('landing.mindsBody') }}</p>
-          </div>
-        </section>
-
-        <!-- VII -->
-        <section :ref="setBeatRef('ask')" class="beat side-r" data-state="out" style="--y: 32%">
-          <div class="frame">
-            <img class="wordart" :src="asset('landing/Time.png')" alt="Time" @error="hideArt" />
-            <svg class="fc c1" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c2" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c3" aria-hidden="true"><use href="#fret" /></svg>
-            <svg class="fc c4" aria-hidden="true"><use href="#fret" /></svg>
-            <i class="hl hl-t1" aria-hidden="true"></i><i class="hl hl-t2" aria-hidden="true"></i>
-            <i class="hl hl-b1" aria-hidden="true"></i><i class="hl hl-b2" aria-hidden="true"></i>
-            <i class="hl hl-l1" aria-hidden="true"></i><i class="hl hl-l2" aria-hidden="true"></i>
-            <i class="hl hl-r1" aria-hidden="true"></i><i class="hl hl-r2" aria-hidden="true"></i>
-            <i class="dot dot-t" aria-hidden="true"></i><i class="dot dot-b" aria-hidden="true"></i>
-            <i class="dot dot-l" aria-hidden="true"></i><i class="dot dot-r" aria-hidden="true"></i>
-            <h2 class="aph">
-              <span class="l">
-                <SwashText
-                  :text="t('landing.converseHead')"
-                  :word="t('landing.converseWord')"
-                  path="M3 6.6Q29 3 54 5.4T97 4.7"
-                />
-              </span>
-            </h2>
-            <p class="bd">{{ t('landing.converseBody') }}</p>
+            <p class="bd">{{ t(beat.body) }}</p>
           </div>
         </section>
 
@@ -845,7 +421,12 @@ onBeforeUnmount(() => {
         <!-- IX — colophon: the charms come home to one string -->
         <section :ref="setBeatRef('final')" class="beat st-final" data-state="out">
           <div class="frame">
-            <img class="wordart" :src="asset('landing/Somewhere.png')" alt="Somewhere" @error="hideArt" />
+            <img
+              class="wordart"
+              :src="asset('landing/Somewhere.png')"
+              alt="Somewhere"
+              @error="hideArt"
+            />
             <svg class="fc c1" aria-hidden="true"><use href="#fret" /></svg>
             <svg class="fc c2" aria-hidden="true"><use href="#fret" /></svg>
             <svg class="fc c3" aria-hidden="true"><use href="#fret" /></svg>
@@ -909,6 +490,14 @@ onBeforeUnmount(() => {
               </a>
             </nav>
             <p class="fine">{{ t('landing.fine') }}</p>
+            <button
+              type="button"
+              class="privacy-link"
+              data-testid="landing-privacy"
+              @click="ui.toggleOverlay('privacy')"
+            >
+              {{ t('privacy.title') }}
+            </button>
           </div>
         </section>
       </div>
@@ -1611,6 +1200,22 @@ onBeforeUnmount(() => {
 .cta:focus-visible {
   outline: 2px solid var(--goldhi);
   outline-offset: 3px;
+}
+/* Under the colophon: where your things live, for anyone deciding. */
+.privacy-link {
+  margin-top: 0.4rem;
+  padding: 0.2rem 0.4rem;
+  border: 0;
+  background: none;
+  font-family: var(--font-serif);
+  font-size: 0.9rem;
+  font-style: italic;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--gold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 .fine {
   font-family: 'IBM Plex Mono', monospace;

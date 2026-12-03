@@ -8,7 +8,7 @@
     <path
       d="M6.6 3.6h10.8v16.8L12 16.1 6.6 20.4z"
       stroke="currentColor"
-      stroke-width="1.6"
+      stroke-width="1.5"
       stroke-linecap="round"
       stroke-linejoin="round"
     />

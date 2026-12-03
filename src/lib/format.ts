@@ -112,6 +112,23 @@ export function formatPrice(amount: number | null, locale: Locale, currency = 'U
   }
 }
 
+/**
+ * A round sum, with no cents: the "$1" in "$1 buys about 580 questions",
+ * which reads as a price tag rather than a receipt with "$1.00".
+ */
+export function formatWholeMoney(amount: number, locale: Locale, currency = 'USD'): string {
+  if (!Number.isFinite(amount) || amount < 0) return '—'
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 0,
+    }).format(Math.round(amount))
+  } catch {
+    return `$${Math.round(amount)}`
+  }
+}
+
 export interface DurationWords {
   /** e.g. "h" — appended to a number of hours. */
   hour: string
@@ -151,4 +168,46 @@ export function formatDuration(
   const m = `${formatCount(minutes, locale)}${words.minute}`
   if (hours === 0) return m
   return minutes === 0 ? h : `${h} ${m}`
+}
+
+/**
+ * A day, as the reader's language writes one: "21 Nov 2026", "21.11.2026",
+ * "2026年11月21日". For "your last backup is from …" and the like — a date
+ * to recognise, not a timestamp to parse.
+ */
+export function formatDate(at: number | null, locale: Locale): string {
+  if (at === null || !Number.isFinite(at)) return '—'
+  try {
+    return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(at))
+  } catch {
+    return new Date(at).toISOString().slice(0, 10)
+  }
+}
+
+/**
+ * A size on disk, as the reader's language writes it: "412 MB", "1.2 GB",
+ * "1,2 Go". Decimal units, as storage is sold and as browsers report quota.
+ */
+export function formatBytes(bytes: number, locale: Locale): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  const steps = [
+    ['byte', 1],
+    ['kilobyte', 1e3],
+    ['megabyte', 1e6],
+    ['gigabyte', 1e9],
+    ['terabyte', 1e12],
+  ] as const
+  let [unit, size]: readonly [string, number] = steps[0]
+  for (const step of steps) if (bytes >= step[1]) [unit, size] = step
+  const value = bytes / size
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'unit',
+      unit,
+      unitDisplay: 'short',
+      maximumFractionDigits: value < 10 && unit !== 'byte' ? 1 : 0,
+    }).format(value)
+  } catch {
+    return `${Math.round(value)} ${unit}`
+  }
 }

@@ -7,6 +7,8 @@ import {
   isLibrarySort,
   shelfOrder,
   sortBooks,
+  FULL_LIBRARY_FROM,
+  isFullLibrary,
 } from '../librarySort'
 import type { BookMeta } from '../types'
 
@@ -159,5 +161,13 @@ describe('shelfOrder', () => {
   it('is the whole library, every book once', () => {
     const books = [book({ id: 'a' }), book({ id: 'b', lastOpenedAt: 1 }), book({ id: 'c' })]
     expect(shelfOrder(books)).toHaveLength(3)
+  })
+})
+
+describe('isFullLibrary', () => {
+  it('keeps the grid back until there is a collection to scan', () => {
+    expect(isFullLibrary(0)).toBe(false)
+    expect(isFullLibrary(FULL_LIBRARY_FROM - 1)).toBe(false)
+    expect(isFullLibrary(FULL_LIBRARY_FROM)).toBe(true)
   })
 })

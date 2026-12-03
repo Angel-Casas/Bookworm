@@ -5,8 +5,10 @@
  * a piece of markup with no idea what a service worker is.
  */
 import { ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { watchForUpdate, type ApplyUpdate } from '@/services/pwa'
+import { fetchChangelog } from '@/services/changelog'
+import { parseChangelog, whatsNew } from '@/lib/changelog'
 
 export const useUpdateStore = defineStore('update', () => {
   /** A new version is installed and waiting for permission to take over. */
@@ -18,6 +20,9 @@ export const useUpdateStore = defineStore('update', () => {
    *  to storage: the update is still waiting, and the next launch should say
    *  so again rather than quietly running old code forever. */
   const dismissed = ref(false)
+  /** What the waiting version brings, from its changelog; empty when it
+   *  could not be read or says nothing new. */
+  const news = ref<{ version: string; items: string[] } | null>(null)
 
   let apply: ApplyUpdate = null
 
@@ -25,6 +30,7 @@ export const useUpdateStore = defineStore('update', () => {
     apply = await watchForUpdate({
       onWaiting: () => {
         waiting.value = true
+        void readNews()
       },
     })
   }
@@ -40,9 +46,18 @@ export const useUpdateStore = defineStore('update', () => {
     }
   }
 
+  async function readNews(): Promise<void> {
+    const text = await fetchChangelog()
+    news.value = text ? whatsNew(parseChangelog(text), __APP_VERSION__) : null
+  }
+
   function dismiss(): void {
     dismissed.value = true
   }
 
-  return { waiting, applying, dismissed, watch, take, dismiss }
+  return { waiting, applying, dismissed, news, watch, take, dismiss, readNews }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useUpdateStore, import.meta.hot))

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import type { SourceDetails } from '@/lib/cite'
+import { rangeForQuote } from '@/services/passageRange'
+import PagerButton from '@/components/reader/PagerButton.vue'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { clampPage, parsePdfPosition } from '@/lib/position'
 import { isTextEntryTarget } from '@/lib/keyboard'
@@ -6,6 +9,7 @@ import { DEFAULT_HIGHLIGHT_HEX, highlightWash, locateInSegments } from '@/lib/hi
 import type { Annotation } from '@/lib/types'
 import { useI18n } from '@/i18n'
 import { loadPdfjs } from '@/services/pdfjs'
+import { pdfPageText, splitSentences, type SpeechSource } from '@/lib/speech'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const props = defineProps<{
@@ -16,6 +20,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   positionChange: [position: string]
+  /** The reader moved the page themselves (FEAT-10; see EpubReader). */
+  turned: []
   selection: [text: string, position: string, context: string]
   sectionChange: [index: number]
   highlightClick: [id: string, x: number, y: number]
@@ -122,10 +128,12 @@ function goTo(pageNumber: number): void {
 }
 
 function next(): void {
+  emit('turned')
   goTo(currentPage.value + 1)
 }
 
 function previous(): void {
+  emit('turned')
   goTo(currentPage.value - 1)
 }
 
@@ -234,12 +242,16 @@ function onJump(): void {
 }
 
 function goToPosition(position: string): void {
+  emit('turned')
   const target = parsePdfPosition(position)
   if (target !== null) goTo(target)
 }
 
 /** Spans currently carrying a pastel wash, cleared before repainting. */
 const paintedSpans: HTMLSpanElement[] = []
+
+/** Marks already painted once: repainting (a page turn, the theme) does not settle them again. */
+const settledMarks = new Set<string>()
 
 function paintHighlights(): void {
   for (const span of paintedSpans) {
@@ -263,6 +275,11 @@ function paintHighlights(): void {
     const range = locateInSegments(texts, item.text)
     if (!range) continue
     const wash = highlightWash(item.color ?? DEFAULT_HIGHLIGHT_HEX, dark ? 0.34 : 0.55)
+    const fresh =
+      Date.now() - item.createdAt < 4000 &&
+      !settledMarks.has(item.id) &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    settledMarks.add(item.id)
     for (let index = range.firstSegment; index <= range.lastSegment; index++) {
       const span = spans[index]
       if (!span) continue
@@ -272,6 +289,10 @@ function paintHighlights(): void {
       span.dataset.hlId = item.id
       if (dark) span.style.mixBlendMode = 'screen'
       paintedSpans.push(span)
+      // A mark made a moment ago settles in (DES-23); older ones just appear.
+      if (fresh && typeof span.animate === 'function') {
+        span.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' })
+      }
     }
   }
 }
@@ -306,15 +327,122 @@ async function goToMatch(position: string, term: string): Promise<void> {
   flashTerm(term)
 }
 
-defineExpose({ goToPosition, goToMatch, next, previous, refit })
+const PASSAGE_MS = 4000
+
+/**
+ * Go to the page at `position` and light the passage a quiz answer rests on
+ * for a few seconds — found in the page's text layer on the device, nothing
+ * asked of the model. When it cannot be found, this is a plain page jump.
+ */
+async function goToPassage(position: string, quote: string, claim?: string): Promise<void> {
+  const target = parsePdfPosition(position)
+  if (target === null) return
+  if (target !== currentPage.value) {
+    await renderPage(clampPage(target, pageCount.value)).catch((cause: unknown) => {
+      error.value = cause instanceof Error ? cause.message : t('reader.pdfPageFailed')
+    })
+  }
+  const layer = textLayerRef.value
+  const range = layer ? rangeForQuote(layer, quote, claim) : null
+  if (!layer || !range) return
+  const spans = [...layer.querySelectorAll('span')].filter(
+    (span) => span.childElementCount === 0 && range.intersectsNode(span),
+  )
+  spans[0]?.scrollIntoView({ block: 'center' })
+  for (const span of spans) span.classList.add('passage-flash')
+  setTimeout(() => {
+    for (const span of spans) span.classList.remove('passage-flash')
+  }, PASSAGE_MS)
+}
+
+/**
+ * Reading aloud (FEAT-10), a page at a time: the page on screen, then each
+ * page after it, turned as the voice reaches it. No sentence is lit — a PDF's
+ * text layer is a scatter of positioned spans, not sentences.
+ */
+async function pageSentences(pageNumber: number): Promise<string[]> {
+  if (!pdf) return []
+  const page = await pdf.getPage(pageNumber)
+  const content = await page.getTextContent()
+  const text = pdfPageText(content.items as { str?: string; hasEOL?: boolean }[])
+  return splitSentences(text).map((span) => text.slice(span.start, span.end).replace(/\s+/g, ' '))
+}
+let pdfLanguage: string | null | undefined
+const speechSource: SpeechSource = {
+  lang: null,
+  begin: () => pageSentences(currentPage.value),
+  show: async () => undefined,
+  async advance() {
+    if (!pdf || currentPage.value >= pageCount.value) return null
+    await renderPage(currentPage.value + 1)
+    return pageSentences(currentPage.value)
+  },
+  clear: () => undefined,
+}
+async function speechSourceFor(): Promise<SpeechSource | null> {
+  if (!pdf) return null
+  if (pdfLanguage === undefined) {
+    const info = (await pdf.getMetadata().catch(() => null))?.info as
+      { Language?: unknown } | undefined
+    pdfLanguage =
+      typeof info?.Language === 'string' && info.Language.length > 0 ? info.Language : null
+  }
+  speechSource.lang = pdfLanguage
+  return speechSource
+}
+
+/**
+ * What a citation needs from the file (lib/cite). The place is the page's
+ * printed label when the PDF defines them ("xii", "112") — a scan's page 130
+ * is often the book's 112 — else its number. Publisher and date come only
+ * from the document's XMP: the file's own CreationDate is when the PDF was
+ * made, not when the book was published, and is no date to cite.
+ */
+async function citationDetails(position: string): Promise<SourceDetails> {
+  const number = parsePdfPosition(position) ?? currentPage.value
+  if (!pdf)
+    return { publisher: null, published: null, place: { kind: 'page', label: String(number) } }
+  const labels = (await pdf.getPageLabels().catch(() => null)) as string[] | null
+  const printed = labels?.[number - 1]?.trim()
+  const xmp = (await pdf.getMetadata().catch(() => null))?.metadata as
+    { get?: (name: string) => unknown } | null | undefined
+  const read = (...names: string[]): string | null => {
+    for (const name of names) {
+      const raw = xmp?.get?.(name)
+      const value = Array.isArray(raw) ? raw[0] : raw
+      if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+    }
+    return null
+  }
+  return {
+    publisher: read('dc:publisher'),
+    published: read('prism:publicationdate', 'prism:coverdate', 'dc:date'),
+    place: { kind: 'page', label: printed || String(number) },
+  }
+}
+
+defineExpose({
+  citationDetails,
+  goToPosition,
+  goToMatch,
+  goToPassage,
+  next,
+  previous,
+  refit,
+  speechSource: speechSourceFor,
+})
 
 onMounted(async () => {
   try {
     const pdfjs = await loadPdfjs()
     loadingTask = pdfjs.getDocument({ data: await props.blob.arrayBuffer() })
     pdf = await loadingTask.promise
-    pageCount.value = pdf.numPages
     const startPage = clampPage(parsePdfPosition(props.initialPosition) ?? 1, pdf.numPages)
+    // The page being opened, from the moment there is a count to show it
+    // against: "Page 1 of 3" while page 3 drew was the wrong page, for as
+    // long as the drawing took (found by probe-db under load, 2026-12-03).
+    currentPage.value = startPage
+    pageCount.value = pdf.numPages
     await renderPage(startPage)
     watchPaneSize()
   } catch (cause) {
@@ -353,9 +481,12 @@ onBeforeUnmount(() => {
       ></div>
     </div>
     <div v-if="pageCount > 0" class="controls">
-      <button type="button" class="pager" :disabled="currentPage <= 1" @click="previous">
-        {{ t('pager.previous') }}
-      </button>
+      <PagerButton
+        dir="back"
+        :label="t('pager.previous')"
+        :disabled="currentPage <= 1"
+        @click="previous"
+      />
       <span class="page-info">
         {{ t('pager.pageOf', { current: currentPage, total: pageCount }) }}
         <input
@@ -373,9 +504,12 @@ onBeforeUnmount(() => {
           {{ t('pager.go') }}
         </button>
       </span>
-      <button type="button" class="pager" :disabled="currentPage >= pageCount" @click="next">
-        {{ t('pager.next') }}
-      </button>
+      <PagerButton
+        dir="next"
+        :label="t('pager.next')"
+        :disabled="currentPage >= pageCount"
+        @click="next"
+      />
     </div>
   </div>
 </template>
@@ -394,13 +528,15 @@ onBeforeUnmount(() => {
   overflow: auto;
   border: 1px solid var(--hair-soft);
   border-radius: 3px;
-  background: #fff;
+  /* Around the page, not on it: a PDF's page is the publisher's own drawing
+     and stays as printed. */
+  background: var(--paper-light);
   box-shadow: var(--shadow);
 }
 /* Night page: invert the rendered canvas (hue-rotate keeps images from going
    ghostly-cyan). The text layer is transparent glyphs, so it needs nothing. */
 .page-container.page-dark {
-  background: #16171a;
+  background: var(--paper-dark);
 }
 .page-container.page-dark canvas {
   filter: invert(0.93) hue-rotate(180deg);
@@ -432,7 +568,7 @@ onBeforeUnmount(() => {
 }
 /* Small screens: taps and swipes turn the pages; the buttons only cost room. */
 @media (max-width: 640px) {
-  .pager {
+  .controls > .pager {
     display: none;
   }
   .controls {
@@ -482,6 +618,11 @@ onBeforeUnmount(() => {
 }
 .textLayer :deep(span)::selection {
   background: rgba(0, 100, 255, 0.35);
+}
+.textLayer :deep(span.passage-flash) {
+  background: rgba(240, 174, 47, 0.45);
+  transition: background 0.7s ease;
+  border-radius: 2px;
 }
 .textLayer :deep(span.search-flash) {
   background: rgba(240, 174, 47, 0.55);

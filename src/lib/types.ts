@@ -29,6 +29,29 @@ export interface BookMeta {
   modelId?: string | null
   /** The shelves this book stands on (see lib/topics). Absent = none. */
   topics?: string[]
+  /**
+   * EPUB spine indices the reader has opened. "So far" leaves out an
+   * introduction or a translator's note the reader skipped (lib/scopeCut).
+   */
+  visitedSections?: number[]
+  /**
+   * `lib/importCheck.fingerprintOf` the file: how the same book, added again,
+   * is recognised. Written at import, or the first time it is needed for a
+   * book added before fingerprints existed.
+   */
+  fingerprint?: string
+  /**
+   * Publisher, year and edition as the reader filled them in for citing
+   * (lib/cite), where the file said nothing or said it wrong. Each one, when
+   * present, wins over the file's own.
+   */
+  citation?: BookCitationDetails
+}
+
+export interface BookCitationDetails {
+  publisher?: string | null
+  year?: string | null
+  edition?: string | null
 }
 
 export interface ImportedBook {
@@ -55,5 +78,9 @@ export interface Annotation {
   text: string | null
   /** Pastel wash hex for highlights (null/absent for bookmarks). */
   color?: string | null
+  /** A kept quiz result carries the quiz itself, so it can be played again:
+   *  a KeptQuiz (lib/quizPlay), always read back through `readKeptQuiz` — it
+   *  may have come from a backup. */
+  quiz?: unknown
   createdAt: number
 }

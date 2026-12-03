@@ -104,3 +104,15 @@ export function sortBooks(books: readonly BookMeta[], sort: LibrarySort): BookMe
       return copy.sort((a, b) => byRecency(a.addedAt, b.addedAt))
   }
 }
+
+/**
+ * Below this many books the library shows the shelf alone (DES-09). The shelf
+ * already stands every book spine-out, so a grid under three books only drew
+ * them all a second time; from four, the grid earns its place as the way to
+ * scan and sort a collection — and the shelf becomes worth painting.
+ */
+export const FULL_LIBRARY_FROM = 4
+
+export function isFullLibrary(count: number): boolean {
+  return count >= FULL_LIBRARY_FROM
+}

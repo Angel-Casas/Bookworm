@@ -14,6 +14,8 @@
 import type { DurationWords } from '@/lib/format'
 import type { FailureKind, FailureWords } from '@/lib/failure'
 import type { MarksWords } from '@/lib/marksExport'
+import type { ConversationWords } from '@/lib/chatExport'
+import type { SectionNaming } from '@/lib/sectionLabel'
 import { translateIn } from '@/i18n'
 
 /** Units for "3h 12m". */
@@ -62,5 +64,32 @@ export function marksWordsIn(code: string): MarksWords {
     savedOn: translateIn(code, 'marks.savedOn'),
     page: translateIn(code, 'marks.page'),
     nothing: translateIn(code, 'marks.nothing'),
+  }
+}
+
+/** The words inside an exported conversation (FEAT-03). */
+export function conversationWordsIn(code: string): ConversationWords {
+  return {
+    you: translateIn(code, 'chatExport.you'),
+    assistant: 'Bookworm',
+    questions: {
+      one: translateIn(code, 'chatExport.countOne'),
+      other: translateIn(code, 'chatExport.countOther'),
+    },
+    savedOn: translateIn(code, 'marks.savedOn'),
+    sentWith: translateIn(code, 'chatExport.sentWith'),
+    interrupted: translateIn(code, 'chatExport.interrupted'),
+  }
+}
+
+/**
+ * How sections are named when the book does not name them, in the reader's
+ * language — "Section 7", "Page 12" — and the title no section may borrow.
+ */
+export function sectionNamingIn(code: string, bookTitle: string): SectionNaming {
+  return {
+    bookTitle,
+    section: (n) => translateIn(code, 'reader.sectionLabel', { n }),
+    page: (n) => translateIn(code, 'reader.pageLabel', { n }),
   }
 }

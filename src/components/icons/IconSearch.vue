@@ -5,7 +5,7 @@
 
 <template>
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <g stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
       <path
         d="M10.6 4.9C13.9 4.7 16.4 7.3 16.3 10.6C16.2 13.8 13.7 16.3 10.4 16.2C7.2 16.1 4.8 13.5 4.9 10.3C5 7.2 7.4 5 10.6 4.9Z"
       />

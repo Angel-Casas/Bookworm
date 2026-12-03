@@ -35,6 +35,12 @@ describe('spineRequest', () => {
     expect(String(body.prompt)).toMatch(/no text/i)
     expect(String(body.prompt)).toContain('"Iron Tide"')
   })
+
+  it('asks for the image inside the reply, never a link to an unknown host', () => {
+    for (const model of SPINE_MODELS) {
+      expect(spineRequest(model, 'data:,', 'T', null).response_format).toBe('b64_json')
+    }
+  })
 })
 
 describe('findImage', () => {

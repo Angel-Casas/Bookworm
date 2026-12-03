@@ -32,7 +32,57 @@ describe('parseChatChunk', () => {
     )
     expect(chunk.usage).toEqual({ promptTokens: 10, completionTokens: 5, totalTokens: 15 })
   })
+  it('reads what NanoGPT billed from x_nanogpt_pricing', () => {
+    const chunk = parseChatChunk(
+      '{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"x_nanogpt_pricing":{"amount":0.0000618,"currency":"USD","cost":0.0000618}}',
+    )
+    expect(chunk.billedUsd).toBe(0.0000618)
+  })
+  it('falls back to usage.cost for the bill', () => {
+    const chunk = parseChatChunk(
+      '{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":0.0002}}',
+    )
+    expect(chunk.billedUsd).toBe(0.0002)
+  })
+  it('has no bill when none is reported, or when it is not a usable number', () => {
+    expect(parseChatChunk('{"choices":[{"delta":{"content":"Hi"}}]}').billedUsd).toBeNull()
+    expect(parseChatChunk('{"x_nanogpt_pricing":{"cost":"0.1"}}').billedUsd).toBeNull()
+    expect(parseChatChunk('{"x_nanogpt_pricing":{"cost":-1}}').billedUsd).toBeNull()
+  })
   it('survives malformed JSON', () => {
     expect(parseChatChunk('not json').delta).toBeNull()
+  })
+})
+
+describe('what a chunk says about the reply (2026-11-30)', () => {
+  it('notices reasoning, under either name, without keeping it', () => {
+    const a = parseChatChunk(
+      JSON.stringify({ choices: [{ delta: { reasoning: 'Let me think' } }] }),
+    )
+    expect(a.reasoning).toBe(true)
+    expect(a.delta).toBeNull()
+    expect(
+      parseChatChunk(JSON.stringify({ choices: [{ delta: { reasoning_content: 'hm' } }] }))
+        .reasoning,
+    ).toBe(true)
+    expect(
+      parseChatChunk(JSON.stringify({ choices: [{ delta: { content: 'hi' } }] })).reasoning,
+    ).toBe(false)
+  })
+  it('says why the reply ended', () => {
+    expect(
+      parseChatChunk(JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] }))
+        .finishReason,
+    ).toBe('length')
+    expect(
+      parseChatChunk(JSON.stringify({ choices: [{ delta: { content: 'x' } }] })).finishReason,
+    ).toBeNull()
+  })
+  it('catches an error inside the stream', () => {
+    expect(parseChatChunk(JSON.stringify({ error: { message: 'Upstream error' } })).error).toBe(
+      'Upstream error',
+    )
+    expect(parseChatChunk(JSON.stringify({ error: 'busy' })).error).toBe('busy')
+    expect(parseChatChunk('[DONE]').error).toBeNull()
   })
 })

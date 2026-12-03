@@ -19,6 +19,7 @@ const router = createRouter({
       props: true,
     },
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
+    { path: '/privacy', name: 'privacy', component: () => import('@/views/PrivacyView.vue') },
   ],
 })
 

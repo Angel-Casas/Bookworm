@@ -10,25 +10,36 @@
  */
 import { useLookupStore } from '@/stores/lookup'
 import AssistantTrouble from '@/components/chat/AssistantTrouble.vue'
+import WaitLine from '@/components/ui/WaitLine.vue'
 import IconClose from '@/components/icons/IconClose.vue'
 import IconGloss from '@/components/icons/IconGloss.vue'
+import IconTranslate from '@/components/icons/IconTranslate.vue'
 import { useI18n } from '@/i18n'
+import { computed } from 'vue'
 
 const emit = defineEmits<{ ask: [text: string]; close: [] }>()
 
 const lookup = useLookupStore()
 const { t } = useI18n()
+
+/** A translation (FEAT-11) uses the same card: the passage where the sentence
+ *  goes, "Into English" where the word goes — always the reader's language. */
+const translating = computed(() => lookup.mode === 'translate')
+const heading = computed(() => (translating.value ? t('lookup.into') : (lookup.term ?? '')))
+const quoted = computed(() => (translating.value ? (lookup.term ?? '') : lookup.sentence))
 </script>
 
 <template>
   <aside
     class="lookup-card"
     data-testid="lookup-card"
-    :aria-label="t('lookup.of', { word: lookup.term ?? '' })"
+    :data-mode="lookup.mode"
+    :aria-label="translating ? heading : t('lookup.of', { word: lookup.term ?? '' })"
   >
     <header>
-      <IconGloss class="gloss-mark" aria-hidden="true" />
-      <strong class="term" data-testid="lookup-term">{{ lookup.term }}</strong>
+      <IconTranslate v-if="translating" class="gloss-mark" aria-hidden="true" />
+      <IconGloss v-else class="gloss-mark" aria-hidden="true" />
+      <strong class="term" data-testid="lookup-term">{{ heading }}</strong>
       <button
         type="button"
         class="x-btn"
@@ -43,8 +54,14 @@ const { t } = useI18n()
 
     <!-- The sentence the answer was given about, so a wrong answer is legible
          as an answer to the wrong sentence. -->
-    <p v-if="lookup.sentence" class="sentence" data-testid="lookup-sentence">
-      {{ lookup.sentence }}
+    <p
+      v-if="quoted"
+      class="sentence"
+      :class="{ passage: translating }"
+      data-testid="lookup-sentence"
+      :title="translating ? quoted : undefined"
+    >
+      {{ quoted }}
     </p>
 
     <AssistantTrouble
@@ -53,14 +70,12 @@ const { t } = useI18n()
       data-testid="lookup-error"
       @retry="lookup.retry()"
     />
-    <p
+    <WaitLine
       v-else-if="lookup.pending && lookup.answer.length === 0"
       class="waiting"
       data-testid="lookup-waiting"
-    >
-      <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-      <span class="sr-only">{{ t('lookup.working') }}</span>
-    </p>
+      :label="t('lookup.working')"
+    />
     <p v-else class="gloss" data-testid="lookup-answer">{{ lookup.answer }}</p>
 
     <footer v-if="!lookup.failure">
@@ -68,7 +83,9 @@ const { t } = useI18n()
         type="button"
         class="more"
         data-testid="lookup-ask-more"
-        @click="emit('ask', lookup.sentence || (lookup.term ?? ''))"
+        @click="
+          emit('ask', translating ? (lookup.term ?? '') : lookup.sentence || (lookup.term ?? ''))
+        "
       >
         {{ t('lookup.askMore') }}
       </button>
@@ -128,12 +145,17 @@ header {
   height: 13px;
   display: block;
 }
-/* The sentence is quoted material, so it is set like the excerpts in the
-   marks panel: quieter than the answer, and folded when it runs long. */
+/* The sentence is quoted material: quieter than the answer, folded when it
+   runs long, and set as a book sets a quotation — indented, its opening mark
+   hung in the margin, no rule down the side (LESSONS, "The stripe down the
+   side"). */
 .sentence {
+  position: relative;
   margin: 0 0 0.5rem;
-  padding-inline-start: 0.55rem;
-  border-inline-start: 1px solid var(--hair-soft);
+  /* Room for the hung mark inside the box: the box folds long sentences
+     with overflow hidden, which would cut off a mark outside it. */
+  padding-inline-start: 0.6em;
+  quotes: '“' '”' '‘' '’';
   color: var(--text-faint);
   font-size: 0.76rem;
   line-height: 1.5;
@@ -143,6 +165,18 @@ header {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.sentence::after {
+  content: close-quote;
+  font-style: normal;
+  color: var(--gold-mid);
+}
+.sentence::before {
+  content: open-quote;
+  position: absolute;
+  inset-inline-start: 0;
+  font-style: normal;
+  color: var(--gold-mid);
+}
 .gloss {
   margin: 0;
   color: var(--text);
@@ -150,40 +184,8 @@ header {
   line-height: 1.55;
   white-space: pre-wrap;
 }
-/* Three dots breathing, rather than a spinner: the wait is a second or two. */
 .waiting {
-  display: flex;
-  gap: 0.3rem;
   margin: 0.2rem 0 0.1rem;
-}
-.dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--gold-mid);
-  opacity: 0.35;
-  animation: gloss-breathe 1.1s ease-in-out infinite;
-}
-.dot:nth-child(2) {
-  animation-delay: 0.16s;
-}
-.dot:nth-child(3) {
-  animation-delay: 0.32s;
-}
-@keyframes gloss-breathe {
-  0%,
-  100% {
-    opacity: 0.25;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dot {
-    animation: none;
-    opacity: 0.55;
-  }
 }
 footer {
   margin-top: 0.55rem;
@@ -200,11 +202,15 @@ footer {
   border: none;
   text-decoration: underline;
 }
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
+/* A passage can be a paragraph: four lines of it say which one, the rest is
+   on the page beside the card. */
+.sentence.passage {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  clip-path: inset(50%);
+}
+[data-mode='translate'] .gloss {
+  white-space: pre-line;
 }
 </style>

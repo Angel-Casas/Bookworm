@@ -11,7 +11,7 @@
  * asks its one question in the same way.
  */
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { isIosBrowser, isStandalone, watchInstall, type OfferInstall } from '@/services/install'
 import {
   INSTALL_HINT_KEY as HINT_KEY,
@@ -116,3 +116,7 @@ export const useInstallStore = defineStore('install', () => {
     dismissHint,
   }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useInstallStore, import.meta.hot))

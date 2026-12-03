@@ -61,7 +61,13 @@ describe('cfiWithinRange', () => {
 
   it('still finds a mark whose exact CFI is no longer a page start', () => {
     // The layout that made this bookmark is gone; it now sits mid-page.
-    expect(cfiWithinRange('epubcfi(/6/2!/4/8/1:3020)', 'epubcfi(/6/2!/4/4/1:3482)', 'epubcfi(/6/2!/4/8/1:3600)')).toBe(true)
+    expect(
+      cfiWithinRange(
+        'epubcfi(/6/2!/4/8/1:3020)',
+        'epubcfi(/6/2!/4/4/1:3482)',
+        'epubcfi(/6/2!/4/8/1:3600)',
+      ),
+    ).toBe(true)
   })
 })
 

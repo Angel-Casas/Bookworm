@@ -11,6 +11,7 @@ import IconShelf from '@/components/icons/IconShelf.vue'
 import { useI18n } from '@/i18n'
 import { durationWordsIn } from '@/i18n/bundles'
 import type { BookMeta } from '@/lib/types'
+import { clothCover, stampSize } from '@/lib/spine'
 
 const props = defineProps<{ book: BookMeta; view?: 'big' | 'compact' }>()
 defineEmits<{ remove: [id: string]; toggleFinished: [id: string]; shelves: [id: string] }>()
@@ -46,6 +47,18 @@ watch(progress, () => {
   drawn.value = progress.value ?? 0
 })
 
+/** A coverless book is bound in cloth: its spine's colour, its title stamped (DES-10). */
+const cloth = computed(() => {
+  const c = clothCover(props.book.id)
+  return {
+    '--cloth': c.ground,
+    '--cloth-deep': c.deep,
+    '--foil': c.foil,
+    '--foil-rule': c.rule,
+    '--stamp': `${stampSize(props.book.title)}cqi`,
+  }
+})
+
 const coverUrl = computed(() =>
   props.book.coverBlob ? URL.createObjectURL(props.book.coverBlob) : null,
 )
@@ -68,10 +81,16 @@ onBeforeUnmount(() => {
         :alt="t('card.cover', { title: book.title })"
         class="cover"
       />
-      <div v-else class="cover cover-placeholder" aria-hidden="true">
+      <div
+        v-else
+        class="cover cover-placeholder"
+        :style="cloth"
+        data-testid="cloth-cover"
+        aria-hidden="true"
+      >
         <span class="ph-frame"></span>
-        <IconMedallion class="ph-knot" />
         <span class="ph-title">{{ book.title }}</span>
+        <IconMedallion class="ph-knot" />
         <span v-if="book.author" class="ph-author">{{ book.author }}</span>
       </div>
       <span
@@ -202,46 +221,83 @@ onBeforeUnmount(() => {
   border-color: var(--hair);
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.45);
 }
+/* Reached by keyboard, a cover says so plainly: the lift and the hairline
+   above are a hover's whisper, too faint to find your place by. The link
+   itself draws nothing — the ring goes round the book. */
+.cover-link:focus-visible {
+  outline: none;
+}
+.cover-link:focus-visible .cover {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
 .cover-placeholder {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: clamp(0.2rem, 4cqi, 0.55rem);
-  padding: clamp(0.4rem, 9cqi, 1.4rem) clamp(0.3rem, 6cqi, 0.9rem);
+  gap: clamp(0.3rem, 6cqi, 0.8rem);
+  padding: clamp(0.6rem, 13cqi, 2rem) clamp(0.5rem, 11cqi, 1.5rem);
   text-align: center;
   overflow: hidden;
-  background: linear-gradient(170deg, var(--bg-raise), var(--bg-panel));
+  /* Cloth: the binding's colour, a fine weave, the hinge in shadow on the
+     left (on the right in RTL, where books open the other way) and a soft
+     fall-off at the edges, as light falls on a board. */
+  background:
+    linear-gradient(to var(--hinge-side, right), var(--cloth-deep) 0, transparent 9%),
+    radial-gradient(120% 90% at 50% 40%, transparent 55%, var(--cloth-deep) 130%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.035) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.05) 0 1px, transparent 1px 3px), var(--cloth);
+  border-color: color-mix(in srgb, var(--cloth-deep) 70%, transparent);
 }
+[dir='rtl'] .cover-placeholder {
+  --hinge-side: left;
+}
+/* Two rules stamped into the board, the outer a little heavier. */
 .ph-frame {
   position: absolute;
-  inset: 7px;
-  border: 1px solid var(--hair-soft);
+  inset: clamp(5px, 5cqi, 10px);
+  border: 1px solid var(--foil-rule);
+  outline: 1px solid var(--foil-rule);
+  outline-offset: clamp(2px, 2cqi, 4px);
+  opacity: 0.85;
   border-radius: 1px;
   pointer-events: none;
 }
-.ph-knot {
-  width: 30%;
-  max-width: 56px;
-  color: var(--gold-deep);
-  opacity: 0.9;
-}
 .ph-title {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   font-weight: 600;
-  font-size: clamp(0.58rem, 6.5cqi, 0.98rem);
-  line-height: 1.25;
-  color: var(--text);
+  font-size: clamp(0.5rem, var(--stamp, 9cqi), 1.55rem);
+  line-height: 1.18;
+  letter-spacing: 0.04em;
+  text-wrap: balance;
+  color: var(--foil);
+  /* Stamped, not printed: a hair of shadow below, a hair of light above. */
+  text-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.35),
+    0 -1px 0 rgba(255, 255, 255, 0.08);
   display: -webkit-box;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 5;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* Only a word longer than any title has: the size above keeps words whole. */
+  overflow-wrap: break-word;
+}
+.ph-knot {
+  width: 18%;
+  max-width: 34px;
+  color: var(--foil);
+  opacity: 0.8;
 }
 .ph-author {
+  font-family: var(--font-serif);
   font-style: italic;
-  font-size: clamp(0.5rem, 5cqi, 0.78rem);
-  color: var(--text-faint);
+  font-size: clamp(0.55rem, 7cqi, 0.95rem);
+  line-height: 1.2;
+  color: var(--foil);
+  opacity: 0.82;
+  text-wrap: balance;
 }
 .title {
   margin: 0.55rem 0 0;

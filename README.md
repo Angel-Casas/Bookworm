@@ -12,6 +12,7 @@ Load your own PDFs and EPUBs, read them anywhere, and ask the book itself what
 it means. Nothing is uploaded. There is no account, and there is no server —
 Bookworm is a static site that runs entirely on your device.
 
+[![CI](https://img.shields.io/github/actions/workflow/status/Angel-Casas/Bookworm/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Angel-Casas/Bookworm/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-f0ae2f?style=flat-square)](LICENSE)
 [![Vue 3](https://img.shields.io/badge/Vue-3-f0ae2f?style=flat-square)](https://vuejs.org)
 [![Backend: none](https://img.shields.io/badge/backend-none-f0ae2f?style=flat-square)](#where-your-things-live)
@@ -36,7 +37,7 @@ sees it: the key is stored in your browser and sent only to NanoGPT.
 <td width="180" valign="top" align="center"><img src="public/landing/Library.png" alt="" width="150"></td>
 <td valign="top">
 <h3>Your shelf</h3>
-<p>Drop in any PDF or EPUB and it stays. Covers, titles and authors are read out
+<p>Drop in any PDF or EPUB — or a plain-text or Markdown file, which is made into a book with chapters — and it stays. Covers, titles and authors are read out
 of the file; a book without a cover gets one drawn from its title. The shelf
 sorts by what you are reading, what you have finished, when you added it, or
 format — and it remembers where you were in every book, down to the paragraph.</p>
@@ -70,9 +71,10 @@ places and notes, in reading order.</p>
 <h3>Ask the book</h3>
 <p>The assistant answers from the pages you send it, and you choose how many:
 the passage you highlighted, this chapter, everything you have read so far, or
-the whole book. <strong>Spoilers are a decision, not an accident</strong> — send
-only what you have read and nothing later can be revealed. There is no second
-setting to forget.</p>
+the whole book. <strong>Spoilers are a decision, not an accident</strong> — what
+it is sent stops at the page you are on, and it is told not to use what it may
+already know of a famous book. Only "The whole book" goes further, and it says
+so. There is no second setting to forget.</p>
 <p>Answers stream in and cite the passages they came from; click a citation to
 jump there. Select a single word to ask what it means <em>in this sentence</em>,
 in this book. Or ask to be quizzed on the chapter you just finished — it asks
@@ -88,9 +90,10 @@ first, and waits for your answers before showing you how you did.</p>
 <h3>What it costs, before you spend it</h3>
 <p>Every model's real price is read from NanoGPT and shown beside its name.
 Before you send a question the panel says how large it is and what it will
-cost, to the fraction of a cent — to be read before pressing send, not after.
-Spend is counted per book and in total, and your account balance is one click
-away in settings.</p>
+likely cost — to be read before pressing send, not after — and above a limit
+you set, it asks first. What is counted afterwards is what NanoGPT reports it
+billed, to the fraction of a cent, per book and in total; your account balance
+is one click away in settings.</p>
 <p>Any book can be given its own model: a difficult one deserves a better reader
 than a light one.</p>
 </td>
@@ -129,9 +132,16 @@ once, and lives in settings afterwards.
 | Highlights, bookmarks, kept answers | IndexedDB | No |
 | Conversations and spend records | IndexedDB | No |
 | Your NanoGPT API key | `localStorage`, on this device | Only to NanoGPT, with your questions |
-| The passages you choose to send | — | To NanoGPT, only when you press send |
+| The passages you choose to send | — | To NanoGPT, only when you ask: Send, a gloss or a translation — or, if you turned on a cast list, each chapter you finish |
+
+The same table is in the app, in your language: **Privacy**, from the landing
+page or the Support panel (or `/privacy`).
 
 There is no backend to talk to, no analytics, no telemetry and no account.
+When something goes wrong, Support's **Copy diagnostic report** gives a short
+technical summary to paste into an issue — the version, your browser and
+screen, how many books (not which) and the last few errors, shown in full
+before you copy it, never your key, titles or text.
 Installed as a PWA, Bookworm opens and reads offline; only the assistant needs
 the network. Clearing the browser's data for the site deletes everything, so
 export a backup first.
@@ -192,14 +202,16 @@ and no component talks to the database or the network directly.
 
 ## Contributing
 
-Issues and pull requests are welcome — the app's **Support** menu opens a
-pre-labelled issue for a bug, a question or a feature request. If you are
-reporting something visual, the browser, the screen size and a screenshot save
-a great deal of guessing.
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md)
+for how to run it, how the code is arranged, and the few things Bookworm will
+not do. The app's **Support** menu opens a short form for a bug, a question or a
+feature request.
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE). Do what you like with it.
+MIT — see [LICENSE](LICENSE). Do what you like with it. The fonts (SIL Open
+Font License) and libraries Bookworm ships are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Built on [NanoGPT](https://nano-gpt.com/r/BnfJfghE) for the models, and on
 [epub.js](https://github.com/futurepress/epub.js) and

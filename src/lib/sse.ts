@@ -26,21 +26,55 @@ export function extractSseEvents(buffer: string): SseExtraction {
 export interface ChatChunk {
   delta: string | null
   usage: { promptTokens: number; completionTokens: number; totalTokens: number } | null
+  /**
+   * What NanoGPT says it actually charged for this request, in USD, when the
+   * chunk carries it (`x_nanogpt_pricing.cost`, or `usage.cost`). This is the
+   * bill, not an estimate: it includes prompt-cache discounts and the referral
+   * discount that tokens × list price cannot see.
+   */
+  billedUsd: number | null
   done: boolean
+  /** The chunk carried reasoning (`delta.reasoning` / `reasoning_content`):
+   *  the model thinks before it answers (lib/thinking). Its text is not kept. */
+  reasoning: boolean
+  /** Why the reply ended, on its last chunk: "stop", or "length" when it ran
+   *  out of room (max_tokens) before it was done. */
+  finishReason: string | null
+  /** An error reported inside the stream, after a 200 — it would otherwise
+   *  look like an empty reply. */
+  error: string | null
 }
 
 /** Interpret one SSE data payload from a chat-completions stream. */
 export function parseChatChunk(data: string): ChatChunk {
-  if (data === '[DONE]') return { delta: null, usage: null, done: true }
+  const empty = {
+    delta: null,
+    usage: null,
+    billedUsd: null,
+    reasoning: false,
+    finishReason: null,
+    error: null,
+  }
+  if (data === '[DONE]') return { ...empty, done: true }
   let parsed: unknown
   try {
     parsed = JSON.parse(data)
   } catch {
-    return { delta: null, usage: null, done: false }
+    return { ...empty, done: false }
   }
   const record = parsed as {
-    choices?: Array<{ delta?: { content?: unknown } }>
-    usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown }
+    choices?: Array<{
+      delta?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown }
+      finish_reason?: unknown
+    }>
+    error?: unknown
+    usage?: {
+      prompt_tokens?: unknown
+      completion_tokens?: unknown
+      total_tokens?: unknown
+      cost?: unknown
+    }
+    x_nanogpt_pricing?: { cost?: unknown }
   }
   const content = record.choices?.[0]?.delta?.content
   const usageRaw = record.usage
@@ -53,5 +87,26 @@ export function parseChatChunk(data: string): ChatChunk {
           totalTokens: usageRaw.total_tokens,
         }
       : null
-  return { delta: typeof content === 'string' ? content : null, usage, done: false }
+  const billedRaw = record.x_nanogpt_pricing?.cost ?? usageRaw?.cost
+  const billedUsd =
+    typeof billedRaw === 'number' && Number.isFinite(billedRaw) && billedRaw >= 0 ? billedRaw : null
+  const delta = record.choices?.[0]?.delta
+  const thought = delta?.reasoning ?? delta?.reasoning_content
+  const finish = record.choices?.[0]?.finish_reason
+  const errorRaw = record.error
+  const error =
+    typeof errorRaw === 'string'
+      ? errorRaw
+      : typeof errorRaw === 'object' && errorRaw !== null
+        ? String((errorRaw as { message?: unknown }).message ?? 'error')
+        : null
+  return {
+    delta: typeof content === 'string' ? content : null,
+    usage,
+    billedUsd,
+    done: false,
+    reasoning: typeof thought === 'string' && thought.length > 0,
+    finishReason: typeof finish === 'string' ? finish : null,
+    error,
+  }
 }

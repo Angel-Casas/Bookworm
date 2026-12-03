@@ -1,0 +1,7 @@
+# Bookworm is a static app: the landing page is the only public page. Every
+# other route is a reader's own shelf, which lives in their browser and is the
+# same empty shell to a crawler.
+User-agent: *
+Allow: /
+
+Sitemap: https://bookworm.talk/sitemap.xml

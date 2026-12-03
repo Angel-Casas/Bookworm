@@ -102,6 +102,15 @@ export interface TourStep {
 }
 
 /**
+ * Where the books are. A selector list matches its first element in document
+ * order, and each part only exists in one layout: the grid's cards from four
+ * books, the shelf standing alone below that (lib/librarySort `isFullLibrary`).
+ */
+const SHELF_BOOK = 'article.book-card, [data-testid=reading-shelf][data-alone]'
+const SHELF_BOOK_OPEN = 'article.book-card, [data-testid=reading-shelf][data-alone] .caption .open'
+const SHELF_BOOKS = '[data-testid=shelf], [data-testid=reading-shelf][data-alone]'
+
+/**
  * The tour, in order. The shelf leg runs on the library; the reader leg runs
  * inside the sample book; the last step lands back on the shelf, where
  * "Continue reading" now exists because the reader has just been reading.
@@ -131,7 +140,9 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'book-card',
     leg: 'shelf',
-    target: 'article.book-card',
+    // A card when the library has a grid; the shelf itself while it stands
+    // alone (DES-09) — which is always the case on the tour's own sample book.
+    target: SHELF_BOOK,
     titleKey: 'tour.card.title',
     bullets: [{ key: 'tour.card.b1' }, { key: 'tour.card.b2' }, { key: 'tour.card.b3' }],
     pad: 8,
@@ -153,7 +164,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'open',
     leg: 'shelf',
-    target: 'article.book-card',
+    target: SHELF_BOOK_OPEN,
     titleKey: 'tour.open.title',
     bullets: [{ key: 'tour.open.b1' }],
     pad: 8,
@@ -266,7 +277,7 @@ export const QUICK_TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'quick-shelf',
     leg: 'shelf',
-    target: '[data-testid=shelf]',
+    target: SHELF_BOOKS,
     titleKey: 'tour.quick.shelf.title',
     bullets: [
       { key: 'tour.quick.shelf.b1', icons: ['plus'] },

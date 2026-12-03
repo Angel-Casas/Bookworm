@@ -8,11 +8,13 @@
  * itself opens, waits, and goes quietly if waved off.
  */
 import { useI18n } from '@/i18n'
+import { GITHUB_REPO_URL } from '@/config'
 import { useUpdateStore } from '@/stores/update'
 import IconClose from '@/components/icons/IconClose.vue'
 
 const { t } = useI18n()
 const update = useUpdateStore()
+const CHANGELOG_URL = `${GITHUB_REPO_URL}/blob/main/CHANGELOG.md`
 </script>
 
 <template>
@@ -23,7 +25,20 @@ const update = useUpdateStore()
       role="status"
       data-testid="update-notice"
     >
-      <p class="words">{{ t('update.ready') }}</p>
+      <div class="words">
+        <p class="ready">{{ t('update.ready') }}</p>
+        <!-- What's new (LAUNCH-05): the first lines of the waiting version's
+             own changelog, read from the server when it arrived. -->
+        <template v-if="update.news">
+          <p class="news-head">{{ t('update.whatsNew', { version: update.news.version }) }}</p>
+          <ul class="news" data-testid="update-news">
+            <li v-for="(item, i) in update.news.items" :key="i">{{ item }}</li>
+          </ul>
+          <a class="all" :href="CHANGELOG_URL" target="_blank" rel="noopener">{{
+            t('update.allChanges')
+          }}</a>
+        </template>
+      </div>
       <button
         type="button"
         class="take"
@@ -72,10 +87,46 @@ const update = useUpdateStore()
 }
 .words {
   margin: 0;
+  max-width: 30rem;
   color: var(--text-dim);
   font-family: var(--font-serif);
   font-size: 0.85rem;
   line-height: 1.35;
+}
+.ready {
+  margin: 0;
+}
+.news-head {
+  margin: 0.45rem 0 0.15rem;
+  font-style: italic;
+  color: var(--text);
+}
+/* What's new: a short list, each line led by a small gold rule — the way a
+   book's contents run on. */
+.news {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+}
+.news li {
+  position: relative;
+  padding-inline-start: 0.9rem;
+}
+.news li + li {
+  margin-top: 0.15rem;
+}
+.news li::before {
+  content: '–';
+  position: absolute;
+  inset-inline-start: 0;
+  color: var(--gold);
+}
+.all {
+  display: inline-block;
+  margin-top: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--gold);
 }
 .take {
   flex: none;

@@ -363,7 +363,9 @@ const progress = computed(() =>
 }
 .book-row[aria-current='true'] {
   background: var(--bg-raise);
-  box-shadow: inset 3px 0 0 var(--gold);
+  /* The row the arrow keys are on: framed whole, not striped. */
+  outline: 1px solid var(--hair);
+  outline-offset: -1px;
 }
 .row-words {
   display: flex;

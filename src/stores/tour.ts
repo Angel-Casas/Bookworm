@@ -7,13 +7,8 @@
  * believing they are in charge of the address bar.
  */
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { QUICK_TOUR_STEPS, TOUR_STEPS, stepsFor, type TourPath, type TourStep } from '@/lib/tour'
-import { importSampleBook, SAMPLE_KEYS } from '@/services/sampleBook'
-import { isRtl } from '@/lib/language'
-import { saveBook } from '@/services/db'
-import { translateIn } from '@/i18n'
-import { useLanguageStore } from '@/stores/language'
 import { useLibraryStore } from '@/stores/library'
 // Set once the tour has run to the end or been left early: it is offered once,
 // and after that it lives in settings.
@@ -71,23 +66,8 @@ export const useTourStore = defineStore('tour', () => {
     }
     preparing.value = true
     try {
-      const language = useLanguageStore()
-      const words: Record<string, string> = {}
-      for (const key of SAMPLE_KEYS) {
-        words[key] = translateIn(language.code, key as never)
-      }
-      const { meta, blob } = await importSampleBook({
-        words,
-        language: language.code,
-        dir: isRtl(language.code) ? 'rtl' : 'ltr',
-      })
-      await saveBook(meta, blob)
-      library.books.push(meta)
-      bookId.value = meta.id
-    } catch {
-      // No sample book is not a reason to refuse the tour: the steps that
-      // point at a book will simply find nothing and be skipped.
-      bookId.value = null
+      const sample = await library.addSampleBook()
+      bookId.value = sample?.id ?? null
     } finally {
       preparing.value = false
     }
@@ -168,3 +148,7 @@ export const useTourStore = defineStore('tour', () => {
     finish,
   }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useTourStore, import.meta.hot))

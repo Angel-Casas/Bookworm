@@ -10,6 +10,7 @@
  * is worse.
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { LANGUAGES } from '@/lib/language'
 import { useLanguageStore } from '@/stores/language'
 import OrnateFrame from '@/components/ui/OrnateFrame.vue'
@@ -39,6 +40,9 @@ function onKey(event: KeyboardEvent): void {
  *  On the element itself — a ref on a component hands back the component, and
  *  asking that for a querySelector throws (which is exactly what it did). */
 const chosenRef = ref<HTMLButtonElement | null>(null)
+/** The one question the app asks: the keyboard stays with it until answered. */
+const rootRef = ref<HTMLElement | null>(null)
+useFocusTrap(rootRef)
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   chosenRef.value?.focus()
@@ -48,7 +52,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <template>
   <div
+    ref="rootRef"
     class="first-run"
+    tabindex="-1"
     role="dialog"
     aria-modal="true"
     aria-labelledby="first-run-title"
@@ -93,6 +99,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
+/* Focused only as a last resort (useFocusTrap) — a ring round the whole
+   dialog would point at nothing. */
+.first-run:focus {
+  outline: none;
+}
 .first-run {
   position: fixed;
   inset: 0;
@@ -168,8 +179,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   color: var(--text);
 }
 .lang.on {
-  border-color: var(--gold-deep);
-  box-shadow: inset 2px 0 0 var(--gold);
+  border-color: var(--gold);
+  /* Chosen: a second rule just inside the first, like a bookplate's — more
+     than colour, and no stripe down one side. */
+  box-shadow:
+    inset 0 0 0 2px var(--bg-panel),
+    inset 0 0 0 3px var(--gold-deep);
 }
 .lang.on .code {
   color: var(--gold);

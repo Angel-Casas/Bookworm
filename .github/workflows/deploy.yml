@@ -9,8 +9,13 @@
 # the site.
 name: Deploy to GitHub Pages
 
+# Only after CI has passed on main (ci.yml): a push that breaks the type-check,
+# the lint, a unit test or the build is never published. A manual run
+# (workflow_dispatch) is the deliberate exception.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -26,9 +31,20 @@ concurrency:
 
 jobs:
   build:
+    # workflow_run fires on every finished CI run whose branch is called
+    # main — red ones, and a fork's pull request from ITS main, included. Only
+    # a green run of a push to this repository is published.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
+      # The commit CI checked, not whatever main points at by now.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: actions/setup-node@v4
         with:

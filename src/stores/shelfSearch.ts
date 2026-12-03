@@ -11,7 +11,7 @@
  * deep search of a shelf is fast.
  */
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { searchSections } from '@/lib/search'
 import {
   passageHits,
@@ -22,6 +22,8 @@ import {
 } from '@/lib/shelfSearch'
 import { getBookFile, listAnnotations } from '@/services/db'
 import { getBookSections } from '@/services/bookText'
+import { sectionNamingIn } from '@/i18n/bundles'
+import { useLanguageStore } from '@/stores/language'
 import type { Annotation } from '@/lib/types'
 
 export const useShelfSearchStore = defineStore('shelfSearch', () => {
@@ -92,7 +94,12 @@ export const useShelfSearchStore = defineStore('shelfSearch', () => {
       try {
         const blob = await getBookFile(book.id)
         if (!blob) continue
-        const sections = await getBookSections(book.id, book.format, blob)
+        const sections = await getBookSections(
+          book.id,
+          book.format,
+          blob,
+          sectionNamingIn(useLanguageStore().code, book.title),
+        )
         if (mine !== generation) return
         const found = passageHits(book, searchSections(sections, needle))
         if (found.length > 0) passages.value = [...passages.value, ...found]
@@ -131,3 +138,7 @@ export const useShelfSearchStore = defineStore('shelfSearch', () => {
     reset,
   }
 })
+
+// Dev only: an edited store replaces the running one, rather than leaving
+// the page on the old store under new components until a full reload.
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useShelfSearchStore, import.meta.hot))

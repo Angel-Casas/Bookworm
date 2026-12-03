@@ -27,6 +27,13 @@
   /* How wide one page may be. Shared, because the reader narrows the PANE to
      this and the reader view has to know where that leaves the page's edge. */
   --page-measure: 46rem;
+  /* The book's page (DES-06): warm paper by day, warm coal by night. Mirrors
+     PAPER / PAPER_INK in lib/pageStyle and NIGHT_BG / NIGHT_INK in
+     lib/nightPage, which paint inside the book's own frame. */
+  --paper-light: #f7f1e3;
+  --ink-on-paper: #2a2118;
+  --paper-dark: #15130f;
+  --ink-on-night: #d9d0bf;
 
   --font-display: 'Cinzel', Georgia, serif;
   --font-serif: 'EB Garamond', Georgia, serif;
@@ -390,5 +397,22 @@ textarea::placeholder {
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* A highlight just made settles into the page (DES-23): the wash comes up
+   from 40% to full over 160 ms. epub.js draws its marks in this document,
+   not inside the book's iframe, so the rule lives here. */
+.bw-hl[data-fresh] {
+  animation: ink-settle 160ms ease-out;
+}
+@keyframes ink-settle {
+  from {
+    opacity: 0.4;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bw-hl[data-fresh] {
+    animation: none;
   }
 }

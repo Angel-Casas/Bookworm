@@ -2,95 +2,126 @@ import { describe, expect, it } from 'vitest'
 import {
   clampQuizCount,
   composeQuizPrompt,
+  composeQuizRequest,
   DEFAULT_QUIZ_SETUP,
   normalizeQuizSetup,
   QUIZ_COUNT_MAX,
   QUIZ_COUNT_MIN,
+  QUIZ_NOTE_MAX,
+  quizReplyTokens,
+  toggleFocus,
   type QuizSetup,
 } from '../quiz'
 
 const setup = (over: Partial<QuizSetup> = {}): QuizSetup => ({ ...DEFAULT_QUIZ_SETUP, ...over })
 
 describe('clampQuizCount', () => {
-  it('keeps a count inside the range', () => {
+  it('keeps a count inside the range, in whole questions', () => {
     expect(clampQuizCount(0)).toBe(QUIZ_COUNT_MIN)
     expect(clampQuizCount(999)).toBe(QUIZ_COUNT_MAX)
-    expect(clampQuizCount(7)).toBe(7)
-  })
-
-  it('takes whole questions only', () => {
     expect(clampQuizCount(4.6)).toBe(5)
-  })
-
-  it('falls back rather than passing nonsense on', () => {
     expect(clampQuizCount(Number.NaN)).toBe(DEFAULT_QUIZ_SETUP.count)
   })
 })
 
 describe('normalizeQuizSetup', () => {
   it('reads a stored setup back', () => {
-    expect(
-      normalizeQuizSetup({ count: 10, scope: 'whole-book', kind: 'quotes', oneAtATime: false, cite: false }),
-    ).toEqual({ count: 10, scope: 'whole-book', kind: 'quotes', oneAtATime: false, cite: false })
+    const stored = setup({
+      count: 10,
+      scope: 'whole-book',
+      format: 'gap',
+      focus: ['words'],
+      difficulty: 'searching',
+      hints: false,
+      cite: false,
+      note: 'only Elizabeth',
+    })
+    expect(normalizeQuizSetup(JSON.parse(JSON.stringify(stored)))).toEqual(stored)
   })
 
   it('replaces anything it does not recognise with the default', () => {
-    expect(normalizeQuizSetup({ scope: 'everything', kind: 'trick', count: 'lots' })).toEqual(
-      DEFAULT_QUIZ_SETUP,
-    )
-    expect(normalizeQuizSetup(null)).toEqual(DEFAULT_QUIZ_SETUP)
+    expect(
+      normalizeQuizSetup({
+        scope: 'everything',
+        format: 'essay',
+        focus: ['gossip'],
+        difficulty: 9,
+        count: 'lots',
+      }),
+    ).toEqual(DEFAULT_QUIZ_SETUP)
+  })
+
+  it('carries a setup saved before there were several focuses', () => {
+    expect(normalizeQuizSetup({ kind: 'why', count: 3 }).focus).toEqual(['why'])
+    expect(normalizeQuizSetup({ kind: 'mixed' }).focus).toEqual(['events', 'why', 'quotes'])
+  })
+
+  it('keeps a note short and drops repeated focuses', () => {
+    expect(normalizeQuizSetup({ note: 'x'.repeat(1000) }).note.length).toBe(QUIZ_NOTE_MAX)
+    expect(normalizeQuizSetup({ focus: ['why', 'why', 'themes'] }).focus).toEqual(['why', 'themes'])
   })
 })
 
-describe('composeQuizPrompt', () => {
-  it('states how many questions, and counts them as English', () => {
-    expect(composeQuizPrompt(setup({ count: 5 }))).toContain('with 5 questions')
-    expect(composeQuizPrompt(setup({ count: 1 }))).toContain('with 1 question,')
+describe('toggleFocus', () => {
+  it('turns a focus on and off, but never leaves none', () => {
+    expect(toggleFocus(['events'], 'why')).toEqual(['events', 'why'])
+    expect(toggleFocus(['events', 'why'], 'events')).toEqual(['why'])
+    expect(toggleFocus(['events'], 'events')).toEqual(['events'])
   })
+})
 
-  it('asks for the chosen kind and no other', () => {
-    const quotes = composeQuizPrompt(setup({ kind: 'quotes' }))
-    expect(quotes).toContain('Quote a line')
-    expect(quotes).not.toContain('Mix the kinds')
-
-    const why = composeQuizPrompt(setup({ kind: 'why' }))
-    expect(why).toContain('motives, causes')
-    expect(why).not.toContain('Quote a line')
-  })
-
-  it('asks one at a time, numbered, and waits', () => {
-    const prompt = composeQuizPrompt(setup({ count: 3, oneAtATime: true }))
-    expect(prompt).toContain('one question at a time')
-    expect(prompt).toContain('(1 of 3)')
-    expect(prompt).not.toContain('all 3 questions at once')
-  })
-
-  it('or hands over the whole sheet and withholds the answers', () => {
-    const prompt = composeQuizPrompt(setup({ count: 3, oneAtATime: false }))
-    expect(prompt).toContain('all 3 questions at once')
-    expect(prompt).toContain('do not reveal any answers')
-    expect(prompt).not.toContain('one question at a time')
-  })
-
-  it('asks answers to name where they came from, only when wanted', () => {
-    expect(composeQuizPrompt(setup({ cite: true }))).toContain('name the part of the reference')
-    expect(composeQuizPrompt(setup({ cite: false }))).not.toContain('name the part of the reference')
-  })
-
-  it('forbids looking ahead — except when the reader has asked for the whole book', () => {
-    expect(composeQuizPrompt(setup({ scope: 'section' }))).toContain('nothing from later in the book')
-    expect(composeQuizPrompt(setup({ scope: 'book-so-far' }))).toContain(
-      'nothing from later in the book',
+describe('composeQuizRequest', () => {
+  it('asks for the number of questions, the focus, the level and the form', () => {
+    const request = composeQuizRequest(
+      setup({ count: 7, focus: ['words'], difficulty: 'gentle', format: 'gap' }),
     )
-    // Past the whole book there is nothing left to protect.
-    expect(composeQuizPrompt(setup({ scope: 'whole-book' }))).not.toContain('nothing from later')
+    expect(request).toContain('7 questions')
+    expect(request).toMatch(/vocabulary/)
+    expect(request).toMatch(/gentle/i)
+    expect(request).toMatch(/Every question is "gap"/)
   })
 
-  it('clamps a bad count rather than asking for it', () => {
-    expect(composeQuizPrompt(setup({ count: 500 }))).toContain(`with ${QUIZ_COUNT_MAX} questions`)
+  it('asks for the quiz as JSON, answers included', () => {
+    const request = composeQuizRequest(setup())
+    expect(request).toMatch(/Reply with JSON only/)
+    expect(request).toContain('"answer"')
+    expect(request).toContain('"source"')
   })
 
-  it('is deterministic', () => {
-    expect(composeQuizPrompt(setup())).toBe(composeQuizPrompt(setup()))
+  it('keeps to what has been read unless the whole book was chosen', () => {
+    expect(composeQuizRequest(setup({ scope: 'section' }))).toMatch(/nothing from later/)
+    expect(composeQuizRequest(setup({ scope: 'whole-book' }))).not.toMatch(/nothing from later/)
+  })
+
+  it("passes the reader's own words on, quoted and short", () => {
+    const request = composeQuizRequest(setup({ note: 'only about "Mr Darcy"' }))
+    expect(request).toContain(`The reader adds: "only about 'Mr Darcy'"`)
+    expect(composeQuizRequest(setup({ note: '   ' }))).not.toContain('The reader adds')
+  })
+})
+
+describe('composeQuizPrompt (the chat quiz, when a model cannot write data)', () => {
+  it('carries the same choices as instructions to a quiz master', () => {
+    const prompt = composeQuizPrompt(setup({ count: 3, focus: ['characters'], note: 'be playful' }))
+    expect(prompt).toContain('3 questions')
+    expect(prompt).toMatch(/the people/)
+    expect(prompt).toMatch(/one question at a time/)
+    expect(prompt).toContain('be playful')
+  })
+})
+
+describe('quizReplyTokens', () => {
+  it('gives a bigger quiz more room, within a ceiling', () => {
+    expect(quizReplyTokens(10)).toBeGreaterThan(quizReplyTokens(3))
+    expect(quizReplyTokens(20)).toBeLessThanOrEqual(12000)
+  })
+})
+
+describe('the timer', () => {
+  it('is off unless one of the offered lengths was chosen', () => {
+    expect(DEFAULT_QUIZ_SETUP.timer).toBe(0)
+    expect(normalizeQuizSetup({ timer: 45 }).timer).toBe(45)
+    expect(normalizeQuizSetup({ timer: 7 }).timer).toBe(0)
+    expect(normalizeQuizSetup({ timer: 'fast' }).timer).toBe(0)
   })
 })

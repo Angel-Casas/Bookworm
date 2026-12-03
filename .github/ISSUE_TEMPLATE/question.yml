@@ -1,0 +1,14 @@
+name: Ask a question
+description: Anything unclear about keys, models, or your shelf.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste your NanoGPT API key** here. Questions about your NanoGPT account or billing are best asked at [nano-gpt.com](https://nano-gpt.com) — Bookworm never sees your account.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true

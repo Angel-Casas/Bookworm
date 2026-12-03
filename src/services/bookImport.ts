@@ -2,14 +2,49 @@
  * Turns a user-selected File into an ImportedBook (metadata + blob).
  * Parsing libraries are imported lazily so the library shelf loads fast.
  */
+import { closeWhenOpened } from '@/services/epubInternals'
 import { generateId } from '@/lib/id'
+import { hasMaths } from '@/lib/maths'
+import { loadMathml } from '@/services/maths'
 import { inferFormat, normalizeAuthor, normalizeTitle } from '@/lib/metadata'
+import { looksLikeZip, PARSE_TIMEOUT_MS } from '@/lib/importCheck'
 import { loadPdfjs } from '@/services/pdfjs'
 import type { BookFormat, BookMeta, ImportedBook } from '@/lib/types'
+import {
+  decodeText,
+  hashText,
+  parseMarkdownText,
+  parsePlainText,
+  textKindOf,
+  type TextKind,
+} from '@/lib/textBook'
+import { epubFiles } from '@/lib/epubBuild'
+import { guessTextLanguage } from '@/lib/translate'
+import { isRtl } from '@/lib/language'
+import { packEpub } from '@/services/epubPack'
+
+export class UnreadableFileError extends Error {
+  constructor(fileName: string, why: string) {
+    super(`Could not read ${fileName}: ${why}`)
+    this.name = 'UnreadableFileError'
+  }
+}
+
+/** A parse that never settles is a file that cannot be read. */
+function withinTime<T>(work: Promise<T>, fileName: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expiry = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new UnreadableFileError(fileName, 'opening it took too long.')),
+      PARSE_TIMEOUT_MS,
+    )
+  })
+  return Promise.race([work, expiry]).finally(() => clearTimeout(timer))
+}
 
 export class UnsupportedFileError extends Error {
   constructor(fileName: string) {
-    super(`Unsupported file type: ${fileName}. Only PDF and EPUB are supported.`)
+    super(`Unsupported file type: ${fileName}. PDF, EPUB, plain text and Markdown are supported.`)
     this.name = 'UnsupportedFileError'
   }
 }
@@ -21,11 +56,25 @@ const COVER_TARGET_WIDTH = 320
 /** Manifest images smaller than this are icons/ornaments, not covers. */
 const MIN_COVER_BYTES = 4096
 
-export async function importBookFile(file: File): Promise<ImportedBook> {
+export interface ImportOptions {
+  /** "Part {n}", in the reader's language: what a text file with no chapters
+   *  is cut into (FEAT-06). */
+  partWord?: string
+}
+
+export async function importBookFile(
+  file: File,
+  options: ImportOptions = {},
+): Promise<ImportedBook> {
+  const textKind = textKindOf(file.name, file.type)
+  if (textKind !== null) return importTextFile(file, textKind, options.partWord ?? 'Part {n}')
   const format = inferFormat(file.name, file.type)
   if (format === null) throw new UnsupportedFileError(file.name)
 
-  const parsed = format === 'epub' ? await parseEpub(file) : await parsePdf(file)
+  if (format === 'epub' && !looksLikeZip(new Uint8Array(await file.slice(0, 4).arrayBuffer()))) {
+    throw new UnreadableFileError(file.name, 'it is not an EPUB inside.')
+  }
+  const parsed = await withinTime(format === 'epub' ? parseEpub(file) : parsePdf(file), file.name)
 
   const meta: BookMeta = {
     id: generateId(),
@@ -43,17 +92,58 @@ export async function importBookFile(file: File): Promise<ImportedBook> {
   return { meta, blob: file }
 }
 
+/** Text files this large are not books, or not ones a browser should page. */
+const MAX_TEXT_BYTES = 20 * 1024 * 1024
+
+/**
+ * A TXT or Markdown file, made into an EPUB here (lib/textBook, lib/epubBuild)
+ * and imported as one. The record keeps the original file's name and size, so
+ * the shelf says what was added and the same file added again is recognised.
+ */
+async function importTextFile(file: File, kind: TextKind, partWord: string): Promise<ImportedBook> {
+  if (file.size > MAX_TEXT_BYTES)
+    throw new UnreadableFileError(file.name, 'it is too large to be a book.')
+  const text = decodeText(new Uint8Array(await file.arrayBuffer()))
+  if (text.includes('\u0000')) throw new UnreadableFileError(file.name, 'it is not text inside.')
+  // Maths in a Markdown book is drawn as MathML, which the reader's browser
+  // shows inside the book with no stylesheet or fonts of its own; KaTeX is
+  // fetched only for a file that has any.
+  const book =
+    kind === 'md'
+      ? parseMarkdownText(text, file.name, partWord, hasMaths(text) ? await loadMathml() : null)
+      : parsePlainText(text, file.name, partWord)
+  const language = guessTextLanguage(text.slice(0, 20_000)) ?? 'und'
+  const blob = packEpub(
+    epubFiles({
+      ...book,
+      language,
+      dir: isRtl(language) ? 'rtl' : 'ltr',
+      identifier: `urn:bookworm:text:${file.size}:${hashText(text)}`,
+    }),
+  )
+  const imported = await importBookFile(
+    new File([blob], `${file.name}.epub`, { type: 'application/epub+zip' }),
+  )
+  imported.meta.title = normalizeTitle(book.title, file.name)
+  imported.meta.author = normalizeAuthor(book.author)
+  imported.meta.fileName = file.name
+  imported.meta.fileSize = file.size
+  return imported
+}
+
 /**
  * Cover-only extraction, used to backfill books imported before the
  * fallback hunt existed. Never throws.
  */
 export async function extractCover(blob: Blob, format: BookFormat): Promise<Blob | null> {
   try {
-    if (format === 'pdf') {
-      const parsed = await parsePdf(blob)
-      return parsed.cover
+    if (format === 'epub' && !looksLikeZip(new Uint8Array(await blob.slice(0, 4).arrayBuffer()))) {
+      return null
     }
-    const parsed = await parseEpub(blob)
+    const parsed = await withinTime(
+      format === 'pdf' ? parsePdf(blob) : parseEpub(blob),
+      'a book on the shelf',
+    )
     return parsed.cover
   } catch (error) {
     console.warn('[bookworm] cover extraction failed:', error)
@@ -96,7 +186,7 @@ async function parseEpub(file: Blob): Promise<ParsedDetails> {
     if (!cover) cover = await huntManifestCover(book as unknown as EpubBookInternals)
     return { title: metadata?.title, author: metadata?.creator, cover }
   } finally {
-    book.destroy()
+    void closeWhenOpened(book)
   }
 }
 

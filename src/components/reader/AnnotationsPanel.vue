@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef, watchEffect } from 'vue'
+import { hasMaths, renderWithMaths } from '@/lib/maths'
+import { loadMaths, mathsRenderer, type TexRenderer } from '@/services/maths'
 import { sortAnnotationsByPosition } from '@/lib/annotationSort'
-import type { BookFormat } from '@/lib/types'
+import type { Annotation, BookFormat, BookMeta } from '@/lib/types'
+import CastList from '@/components/reader/CastList.vue'
+import { readKeptQuiz, type KeptQuiz } from '@/lib/quizPlay'
 import { useAnnotationsStore } from '@/stores/annotations'
 import IconClose from '@/components/icons/IconClose.vue'
 import IconLamp from '@/components/icons/IconLamp.vue'
@@ -9,13 +13,28 @@ import IconNote from '@/components/icons/IconNote.vue'
 import IconQuill from '@/components/icons/IconQuill.vue'
 import IconFairCopy from '@/components/icons/IconFairCopy.vue'
 import { useI18n } from '@/i18n'
+import CiteMenu from '@/components/reader/CiteMenu.vue'
+import type { Citation, CitationDetails, CitationStyle } from '@/lib/cite'
 
-type AnnotationFilter = 'all' | 'bookmark' | 'highlight' | 'note'
+type AnnotationFilter = 'all' | 'bookmark' | 'highlight' | 'note' | 'people'
 
-const props = defineProps<{ bookId: string; format: BookFormat }>()
+const props = defineProps<{
+  bookId: string
+  format: BookFormat
+  /** For the cast list (FEAT-07): the book, its file, the section on screen. */
+  book?: BookMeta
+  blob?: Blob | null
+  currentSection?: number
+  /** Copy a highlight as a citation (lib/cite); absent, no Cite button. */
+  cite?: (style: CitationStyle, text: string, position: string) => Promise<Citation | null>
+  citeDetails?: () => Promise<CitationDetails>
+  saveCiteDetails?: (details: CitationDetails) => Promise<void>
+}>()
 const emit = defineEmits<{
   jump: [position: string]
   ask: [text: string, position: string]
+  /** A kept quiz, to be played again in the assistant panel. */
+  replay: [quiz: KeptQuiz]
   save: []
   close: []
 }>()
@@ -26,8 +45,34 @@ const { t } = useI18n()
 // your place is the thing readers come back for. Highlights are one tap away.
 const filter = ref<AnnotationFilter>('bookmark')
 
+/** KaTeX, fetched once a kept answer has maths in it (services/maths). */
+const renderTex = shallowRef<TexRenderer | null>(mathsRenderer())
+watchEffect(() => {
+  if (renderTex.value) return
+  const needed = annotations
+    .annotationsFor(props.bookId)
+    .some((item) => item.type === 'note' && item.text && hasMaths(item.text))
+  if (needed) {
+    loadMaths()
+      .then((render) => {
+        renderTex.value = render
+      })
+      .catch(() => {
+        // Offline before the precache finished: the TeX stays readable as code.
+      })
+  }
+})
+function noteHtml(text: string): string {
+  return renderWithMaths(text, renderTex.value)
+}
+
 /** Excerpts start folded to two lines; clicking one unfolds it. */
 const expanded = ref<Set<string>>(new Set())
+
+/** The quiz a note carries, if it can be played (checked like any stored data). */
+function playable(item: Annotation): KeptQuiz | null {
+  return item.type === 'note' && item.quiz ? readKeptQuiz(item.quiz) : null
+}
 
 function toggleExpanded(id: string): void {
   const next = new Set(expanded.value)
@@ -39,9 +84,11 @@ function toggleExpanded(id: string): void {
 // Book order, first page to last — checking one's marks should read like
 // walking back through the book, not like a changelog.
 const items = computed(() =>
-  sortAnnotationsByPosition(annotations.annotationsFor(props.bookId), props.format).filter(
-    (item) => filter.value === 'all' || item.type === filter.value,
-  ),
+  filter.value === 'people'
+    ? []
+    : sortAnnotationsByPosition(annotations.annotationsFor(props.bookId), props.format).filter(
+        (item) => filter.value === 'all' || item.type === filter.value,
+      ),
 )
 
 /** Everything saved in this book, whatever tab is showing. */
@@ -87,7 +134,12 @@ async function onRemove(id: string): Promise<void> {
         <IconClose class="x-icon" aria-hidden="true" />
       </button>
     </header>
-    <div class="filter-row" role="group" :aria-label="t('panel.filter')">
+    <div
+      class="filter-row"
+      :class="{ five: book && blob && format === 'epub' }"
+      role="group"
+      :aria-label="t('panel.filter')"
+    >
       <button
         type="button"
         :class="{ active: filter === 'all' }"
@@ -120,8 +172,25 @@ async function onRemove(id: string): Promise<void> {
       >
         {{ t('panel.notes') }}
       </button>
+      <!-- Who is who (FEAT-07): EPUB only — a PDF's sections are its pages. -->
+      <button
+        v-if="book && blob && format === 'epub'"
+        type="button"
+        :class="{ active: filter === 'people' }"
+        data-testid="filter-people"
+        @click="filter = 'people'"
+      >
+        {{ t('cast.tab') }}
+      </button>
     </div>
-    <p v-if="items.length === 0" class="empty">
+    <CastList
+      v-if="filter === 'people' && book && blob"
+      :book="book"
+      :blob="blob"
+      :current-section="currentSection ?? 0"
+      @jump="(position) => emit('jump', position)"
+    />
+    <p v-else-if="items.length === 0" class="empty">
       {{
         filter === 'all'
           ? t('panel.emptyAll')
@@ -163,6 +232,17 @@ async function onRemove(id: string): Promise<void> {
             <IconLamp v-else class="lamp-tag" :lit="true" aria-hidden="true" />
             <span class="label">{{ item.label }}</span>
           </button>
+          <!-- A kept quiz is a quiz, not just its result: it can be played
+               again, at no cost — nothing is asked of the model. -->
+          <button
+            v-if="playable(item)"
+            type="button"
+            class="replay"
+            data-testid="quiz-replay"
+            @click="emit('replay', playable(item)!)"
+          >
+            {{ t('quiz.playAgain') }}
+          </button>
           <button
             type="button"
             class="x-btn item-remove"
@@ -191,12 +271,24 @@ async function onRemove(id: string): Promise<void> {
           @keydown.enter.prevent="toggleExpanded(item.id)"
           @keydown.space.prevent="toggleExpanded(item.id)"
         >
-          {{ item.text }}
+          <!-- A kept answer is drawn as the answer was — its paragraphs,
+               emphasis and maths; a highlight is the book's own words. The
+               markup is lib/markdown's, which escapes before it adds a tag. -->
+          <!-- eslint-disable-next-line vue/no-v-html -->
+          <div v-if="item.type === 'note'" class="note-text" v-html="noteHtml(item.text)"></div>
+          <template v-else>{{ item.text }}</template>
         </blockquote>
         <div v-if="item.text && expanded.has(item.id)" class="item-actions">
           <button type="button" @click="emit('ask', item.text, item.position)">
             {{ t('panel.askAbout') }}
           </button>
+          <CiteMenu
+            v-if="cite && item.type === 'highlight'"
+            plain
+            :make="(style) => cite!(style, item.text!, item.position)"
+            :load-details="citeDetails"
+            :save-details="saveCiteDetails"
+          />
         </div>
       </li>
     </ul>
@@ -277,6 +369,12 @@ header strong {
     letter-spacing: 0.06em;
     padding-inline: 0.15em;
   }
+}
+/* Five tabs (People among them) need the narrow screen's tighter type everywhere. */
+.filter-row.five button {
+  font-size: 0.55rem;
+  letter-spacing: 0.06em;
+  padding-inline: 0.15em;
 }
 .filter-row .active {
   font-weight: 700;
@@ -375,17 +473,46 @@ ul {
 .excerpt:focus-visible {
   color: var(--text-dim);
 }
+/* A kept answer, drawn: its paragraphs close up, its maths in the text's colour. */
+.note-text :deep(p),
+.note-text :deep(ul),
+.note-text :deep(ol),
+.note-text :deep(blockquote) {
+  margin: 0 0 0.35rem;
+}
+.note-text :deep(.maths .katex) {
+  font-size: 1.05em;
+}
+.note-text :deep(.maths.display) {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
 .excerpt.folded {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.replay {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 0.3em 0.7em;
+  font-size: 0.6rem;
+  color: var(--gold);
+  border-color: var(--hair);
+}
+.replay:hover:not(:disabled) {
+  color: var(--gold-ink);
+  background: var(--gold);
+  border-color: var(--gold);
+}
 .item-actions {
   display: flex;
   gap: 0.5rem;
 }
-.item-actions button {
+.item-actions button,
+.item-actions :deep(.cite-text) {
   font-size: 0.8rem;
 }
 .empty {

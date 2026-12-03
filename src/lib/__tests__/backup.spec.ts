@@ -32,6 +32,21 @@ describe('validateManifest', () => {
     const parsed = validateManifest(JSON.parse(JSON.stringify(manifest)))
     expect(parsed.books).toHaveLength(1)
   })
+  it('keeps a book’s reading days, and drops a damaged map of them (FEAT-09)', () => {
+    const entry = { bookId: 'b', readingSeconds: 90, pageTurns: 2, firstReadAt: 1, lastReadAt: 2 }
+    const parsed = validateManifest({
+      version: 1,
+      books: [],
+      stats: [
+        { ...entry, byDay: { '2026-11-23': 90 } },
+        { ...entry, bookId: 'c', byDay: 'junk' },
+        { ...entry, bookId: 'd', byDay: { yesterday: 5 } },
+      ],
+    })
+    expect(parsed.stats[0]?.byDay).toEqual({ '2026-11-23': 90 })
+    expect(parsed.stats[1]).not.toHaveProperty('byDay')
+    expect(parsed.stats[2]).not.toHaveProperty('byDay')
+  })
   it('rejects garbage', () => {
     expect(() => validateManifest(null)).toThrow('not an object')
     expect(() => validateManifest({ version: 99 })).toThrow('Unsupported backup version')

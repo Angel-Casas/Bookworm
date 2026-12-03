@@ -74,6 +74,10 @@ export function spineRequest(
     prompt: spinePrompt(title, author),
     input_references: [coverDataUrl],
     n: 1,
+    // The image comes back inside the reply, not as a link to fetch: a link
+    // points at a storage host NanoGPT does not name, which the app's
+    // Content-Security-Policy could not allow without allowing anywhere.
+    response_format: 'b64_json',
     ...model.params,
   }
 }

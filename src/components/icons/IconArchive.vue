@@ -8,7 +8,7 @@ defineProps<{ dir: 'out' | 'in' }>()
 
 <template>
   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <g stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
       <!-- the chest: lid, then the body below it -->
       <path d="M3.8 13.4h16.4v6.4H3.8z" />
       <path d="M10.2 16.4h3.6" opacity="0.6" />

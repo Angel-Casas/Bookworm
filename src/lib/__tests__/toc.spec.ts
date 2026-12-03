@@ -4,7 +4,11 @@ import { currentTocIndex, flattenToc, TOC_MAX_DEPTH, tocPath } from '../toc'
 describe('flattenToc', () => {
   it('flattens the tree and remembers how deep each entry was', () => {
     const entries = flattenToc([
-      { label: 'Chapter 1', href: 'ch1.xhtml', subitems: [{ label: 'A part', href: 'ch1.xhtml#a' }] },
+      {
+        label: 'Chapter 1',
+        href: 'ch1.xhtml',
+        subitems: [{ label: 'A part', href: 'ch1.xhtml#a' }],
+      },
       { label: 'Chapter 2', href: 'ch2.xhtml' },
     ])
     expect(entries).toEqual([
