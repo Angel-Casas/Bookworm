@@ -375,6 +375,7 @@ const it: Catalogue = {
   'reader.fontSerif': 'Serif',
   'reader.fontSans': 'Sans',
   'reader.focusEnter': 'Modalità concentrazione',
+  'reader.moreTools': 'Altri strumenti',
   'reader.focusLeave': 'Esci dalla modalità concentrazione',
   'reader.pageLight': 'Pagina chiara',
   'reader.pageDark': 'Pagina scura',

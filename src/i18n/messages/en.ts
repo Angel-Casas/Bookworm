@@ -422,6 +422,7 @@ const en = {
   'reader.fontSerif': 'Serif',
   'reader.fontSans': 'Sans',
   'reader.focusEnter': 'Focus mode',
+  'reader.moreTools': 'More tools',
   'reader.focusLeave': 'Leave focus mode',
   'reader.pageLight': 'Light page',
   'reader.pageDark': 'Dark page',

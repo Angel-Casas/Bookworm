@@ -200,6 +200,54 @@ textarea::placeholder {
   color: var(--text-faint);
 }
 
+/* ————— a finger's worth, on a tablet —————
+ * On a touch screen, every control is at least 44 by 44
+ * — Apple's minimum for a fingertip — at its VISIBLE size, not only an
+ * invisible pad around a small one (Angel's family, 2026-12-05: on an iPad
+ * the ink colours were 18px wide and the reader's buttons 30, and one tap
+ * could land on any of three). Desktop with a mouse keeps its sizes. On a
+ * phone the reader's row could not hold its tools at this size: the less
+ * used fold into "⋯" there (ReaderView).
+ *
+ * `!important` because the components size their own controls in scoped
+ * styles; this is the one place that overrules them all, for one reason.
+ * Words inside running text stay text-sized (`.linky`, `.inline`, links in a
+ * paragraph): a 44px line in the middle of a sentence would break it apart.
+ */
+/* The pager row is sized from this, and the assistant's plate and the
+   contents trigger stand in it: a finger tall on touch, or the plate grows
+   past the row and onto the page's last line. */
+@media (pointer: coarse) {
+  :root {
+    --pager-control-h: 44px;
+  }
+}
+@media (pointer: coarse) {
+  button:not(.linky):not(.inline):not(.tap-exempt),
+  [role='button']:not(.linky):not(.inline):not(.tap-exempt),
+  [role='tab'],
+  [role='menuitem'],
+  [role='radio'],
+  summary,
+  select,
+  a.btn {
+    min-width: 44px !important;
+    min-height: 44px !important;
+  }
+  /* Links that act as buttons: the medallion and the wordmark (both go to a
+     page), and "Start reading" / "Continue" on the shelf. */
+  .app-nav a.brand,
+  .app-nav a.brand-name,
+  a[data-testid='shelf-open'],
+  a[data-testid='continue-reading'] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px !important;
+    min-height: 44px !important;
+  }
+}
+
 /* ————— shared surface language ————— */
 .panel {
   background: var(--bg-panel);

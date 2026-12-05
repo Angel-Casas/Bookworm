@@ -342,6 +342,7 @@ const zh: Catalogue = {
   'reader.fontSerif': '衬线',
   'reader.fontSans': '无衬线',
   'reader.focusEnter': '专注模式',
+  'reader.moreTools': '更多工具',
   'reader.focusLeave': '退出专注模式',
   'reader.pageLight': '浅色页面',
   'reader.pageDark': '深色页面',

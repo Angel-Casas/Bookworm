@@ -368,6 +368,7 @@ const hi: Catalogue = {
   'reader.fontSerif': 'सेरिफ़',
   'reader.fontSans': 'सैंस',
   'reader.focusEnter': 'एकाग्रता मोड',
+  'reader.moreTools': 'और टूल',
   'reader.focusLeave': 'एकाग्रता मोड से बाहर आएँ',
   'reader.pageLight': 'हल्का पन्ना',
   'reader.pageDark': 'गहरा पन्ना',

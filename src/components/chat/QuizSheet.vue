@@ -483,6 +483,16 @@ function onKeydown(event: KeyboardEvent): void {
   padding: 0 0 0.5rem;
   border-bottom: 1px solid var(--hair-soft);
 }
+/* A phone: the lede squeezed the title into a column of single words, four
+   lines of a short sheet spent on a heading. The title says it alone. */
+@media (max-width: 599px) {
+  .quiz-head .lede {
+    display: none;
+  }
+  .quiz-head .views {
+    margin-inline-start: auto;
+  }
+}
 .quiz-head strong {
   font-family: var(--font-display, 'Cinzel', serif);
   letter-spacing: 0.08em;

@@ -247,7 +247,8 @@ const { t } = useI18n()
 .rail-spend {
   transition: opacity 0.18s ease-out;
 }
-@media (min-width: 900px) {
+/* Only where the tools share the rail's row (a wide screen with a pointer). */
+@media (min-width: 900px) and (pointer: fine) {
   .page-rail.quiet .page-count,
   .page-rail.quiet .rail-spend {
     opacity: 0;

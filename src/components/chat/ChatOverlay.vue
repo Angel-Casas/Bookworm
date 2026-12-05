@@ -814,7 +814,7 @@ defineExpose({ openPanel, returnRecap, awayFor, recapPrice, askRecap })
       open ? `dock-${ui.chatDock}` : 'closed',
       {
         dragging,
-        'quiz-open': quizOpen || quizActive,
+        'quiz-open': quizOpen || quizActive || cardsOpen,
         'under-overlay': ui.overlay !== null,
         'needs-setup': setupNeeded !== null,
       },
@@ -1118,6 +1118,15 @@ defineExpose({ openPanel, returnRecap, awayFor, recapPrice, askRecap })
 .chat-root.dock-drawer.quiz-open {
   height: calc(max(var(--chat-size), 64%) - var(--chat-gap));
 }
+/* A short touch screen: every control is a finger tall, and 64% of a 740px
+   phone left the quiz's questions a 65px window. The sheet is the task there;
+   the book keeps a sliver above it and has it all back on close. */
+@media (pointer: coarse) and (max-height: 900px) {
+  /* :not(.closed) only to outrank the setup notice's 56%, drawn later. */
+  .chat-root.dock-drawer.quiz-open:not(.closed) {
+    height: calc(max(var(--chat-size), 88%) - var(--chat-gap));
+  }
+}
 .chat-root.dock-side {
   flex-direction: row;
   width: calc(var(--chat-size) - var(--chat-gap));
@@ -1300,6 +1309,8 @@ defineExpose({ openPanel, returnRecap, awayFor, recapPrice, askRecap })
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
+  /* Centred top to bottom when a touch tablet makes it a finger tall (main.css). */
+  justify-content: center;
   gap: 0.1rem;
   min-height: 2.25rem;
   padding: 0.35rem 0.8rem;

@@ -5,7 +5,7 @@
  * itself. Split out of ChatOverlay (internal tidying, 2026-12-02); the panel
  * owns the state and the sending — this is the form.
  */
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import IconClose from '@/components/icons/IconClose.vue'
 import ModelPicker from '@/components/ModelPicker.vue'
 import ScopePicker, { type ScopeOption } from '@/components/chat/ScopePicker.vue'
@@ -13,7 +13,7 @@ import type { ContextChoice } from '@/composables/useChatScope'
 import { useI18n } from '@/i18n'
 import { useSettingsStore } from '@/stores/settings'
 
-defineProps<{
+const props = defineProps<{
   selection: string | null
   scopeOptions: ScopeOption[]
   overBudget: boolean
@@ -43,6 +43,44 @@ const settings = useSettingsStore()
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 defineExpose({ focus: () => textareaRef.value?.focus() })
+
+/* A phone held in the hand: every control is a finger tall (main.css), and the
+   scope grid plus the model took half the drawer and pushed the box you type
+   in below the screen. There they fold into one line that still shows the
+   scope, its price and the model — what a question costs is read before it
+   is written — and opens on a tap. A tablet on its side is as short as a
+   phone (820px: Send ended 32px below the screen), so height folds it too. */
+const FOLD = '(pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 900px)'
+const folded = ref(false)
+const controlsOpen = ref(false)
+let foldQuery: MediaQueryList | null = null
+function onFoldChange(): void {
+  folded.value = foldQuery?.matches ?? false
+  if (!folded.value) controlsOpen.value = false
+}
+onMounted(() => {
+  foldQuery = window.matchMedia(FOLD)
+  onFoldChange()
+  foldQuery.addEventListener('change', onFoldChange)
+})
+onBeforeUnmount(() => foldQuery?.removeEventListener('change', onFoldChange))
+
+const scopeSummary = computed<string>(
+  () => props.scopeOptions.find((option) => option.value === contextChoice.value)?.label ?? '',
+)
+const modelSummary = computed<string>(() => {
+  const id = bookModelChoice.value
+  if (id.length === 0) return t('chat.modelDefault')
+  return settings.models.find((model) => model.id === id)?.name ?? id
+})
+watch(bookModelChoice, () => {
+  if (folded.value) controlsOpen.value = false
+})
+function pickScope(value: string): void {
+  contextChoice.value = value as ContextChoice
+  // Chosen: the fold closes so the box comes back into view.
+  if (folded.value) controlsOpen.value = false
+}
 </script>
 
 <template>
@@ -65,17 +103,39 @@ defineExpose({ focus: () => textareaRef.value?.focus() })
       </button>
     </div>
 
-    <div class="controls">
+    <button
+      v-if="folded"
+      type="button"
+      class="controls-toggle"
+      data-testid="composer-controls-toggle"
+      aria-controls="composer-controls"
+      :aria-expanded="controlsOpen"
+      @click="controlsOpen = !controlsOpen"
+    >
+      <span class="summary">{{ scopeSummary }}</span>
+      <span
+        class="estimate"
+        :class="{ over: overBudget }"
+        data-testid="scope-estimate"
+        :title="estimateTitle"
+      >
+        {{ overBudget ? t('chat.wontFit') : '' }}{{ estimateLabel }}
+      </span>
+      <span class="summary summary-model">{{ modelSummary }}</span>
+      <span class="caret" :class="{ up: controlsOpen }" aria-hidden="true">▾</span>
+    </button>
+    <div v-show="!folded || controlsOpen" id="composer-controls" class="controls">
       <div class="control scope-control">
         <span class="control-label">{{ t('chat.sends') }}</span>
         <ScopePicker
           :model-value="contextChoice"
           :options="scopeOptions"
           :label="t('chat.sends')"
-          @update:model-value="(value) => (contextChoice = value as ContextChoice)"
+          @update:model-value="pickScope"
         />
       </div>
       <span
+        v-if="!folded"
         class="estimate"
         :class="{ over: overBudget }"
         data-testid="scope-estimate"
@@ -311,6 +371,45 @@ defineExpose({ focus: () => textareaRef.value?.focus() })
 }
 .model {
   margin-inline-start: auto;
+}
+/* ————— the folded line, on a phone ————— */
+.controls-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  padding: 0 0.7rem;
+  border-color: var(--hair-soft);
+  text-align: start;
+}
+.controls-toggle .summary {
+  font-family: var(--font-serif, inherit);
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 0.9rem;
+  color: var(--text);
+  white-space: nowrap;
+}
+.controls-toggle .summary-model {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+}
+.controls-toggle .estimate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: none;
+}
+.controls-toggle .caret {
+  color: var(--text-faint);
+  transition: transform 0.15s;
+}
+.controls-toggle .caret.up {
+  transform: rotate(180deg);
 }
 /* A short phone (360×740): the drawer has no height to spare, and the send
    button ended below the screen. The box is one line high there; what is

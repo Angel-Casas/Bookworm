@@ -88,4 +88,31 @@ const { t } = useI18n()
     letter-spacing: 0.22em;
   }
 }
+/* A phone in the hand: the medallion and four buttons are each a finger wide
+   (main.css), and the bar ran 30px past a 390px screen, the settings key cut
+   in half and the whole page sliding sideways. The room comes out of the
+   spacing, never out of a button. */
+@media (pointer: coarse) and (max-width: 420px) {
+  .app-nav {
+    gap: 0.4rem;
+    padding-inline: 0.5rem;
+  }
+  .brand-row {
+    gap: 0.2rem;
+  }
+  .brand-name {
+    font-size: 0.82rem;
+    letter-spacing: 0.15em;
+  }
+}
+@media (pointer: coarse) and (max-width: 340px) {
+  .app-nav {
+    gap: 0.25rem;
+    padding-inline: 0.3rem;
+  }
+  .brand-name {
+    font-size: 0.74rem;
+    letter-spacing: 0.08em;
+  }
+}
 </style>

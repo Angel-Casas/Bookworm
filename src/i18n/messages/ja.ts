@@ -362,6 +362,7 @@ const ja: Catalogue = {
   'reader.fontSerif': '明朝',
   'reader.fontSans': 'ゴシック',
   'reader.focusEnter': '集中モード',
+  'reader.moreTools': 'その他のツール',
   'reader.focusLeave': '集中モードを終える',
   'reader.pageLight': '明るい紙面',
   'reader.pageDark': '暗い紙面',

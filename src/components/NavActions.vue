@@ -123,6 +123,13 @@ const supportOpen = computed(() => ui.overlay === 'support')
   align-items: center;
   gap: 0.45rem;
 }
+/* On a phone the buttons are 44px rounds around 36px of drawing: that ring
+   is already the space between them. */
+@media (pointer: coarse) and (max-width: 420px) {
+  .nav-actions {
+    gap: 0;
+  }
+}
 .lang-wrap {
   position: relative;
   display: flex;

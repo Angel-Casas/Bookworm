@@ -366,6 +366,7 @@ const ar: Catalogue = {
   'reader.fontSerif': 'مذيّل',
   'reader.fontSans': 'غير مذيّل',
   'reader.focusEnter': 'وضع التركيز',
+  'reader.moreTools': 'أدوات أخرى',
   'reader.focusLeave': 'الخروج من وضع التركيز',
   'reader.pageLight': 'صفحة فاتحة',
   'reader.pageDark': 'صفحة داكنة',

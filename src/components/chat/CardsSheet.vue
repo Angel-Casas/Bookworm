@@ -477,6 +477,7 @@ function onKeydown(event: KeyboardEvent): void {
   margin-inline-end: 0.4rem;
 }
 .view {
+  white-space: nowrap;
   padding: 0.1rem 0;
   border: 0;
   border-block-end: 1px solid transparent;
@@ -700,6 +701,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 .foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
   padding-top: 0.6rem;
@@ -717,6 +719,9 @@ function onKeydown(event: KeyboardEvent): void {
 }
 .estimate.over {
   color: var(--danger);
+}
+.foot button {
+  white-space: nowrap;
 }
 .ghost {
   border-color: transparent;

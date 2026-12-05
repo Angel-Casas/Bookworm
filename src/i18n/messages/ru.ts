@@ -374,6 +374,7 @@ const ru: Catalogue = {
   'reader.fontSerif': 'С засечками',
   'reader.fontSans': 'Без засечек',
   'reader.focusEnter': 'Режим сосредоточения',
+  'reader.moreTools': 'Другие инструменты',
   'reader.focusLeave': 'Выйти из режима сосредоточения',
   'reader.pageLight': 'Светлая страница',
   'reader.pageDark': 'Тёмная страница',

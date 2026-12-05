@@ -514,6 +514,27 @@ const pageNarrowed = computed(() => book.value?.format === 'epub' && ui.spread =
  */
 const PHONE_QUERY = '(max-width: 46rem)'
 const onPhone = ref(false)
+
+/* ————— the phone's row: what a finger can hit (2026-12-05) ————— */
+const NARROW_ROW = '(max-width: 599px)'
+const narrowRow = ref(false)
+const moreOpen = ref(false)
+const moreToggleRef = ref<HTMLElement | null>(null)
+const moreToolsRef = ref<HTMLElement | null>(null)
+let narrowMedia: MediaQueryList | null = null
+function onNarrowChange(event: MediaQueryListEvent): void {
+  narrowRow.value = event.matches
+  if (!event.matches) moreOpen.value = false
+}
+function onMorePointer(event: PointerEvent): void {
+  const target = event.target as Node
+  if (!moreOpen.value) return
+  if (moreToolsRef.value?.contains(target) || moreToggleRef.value?.contains(target)) return
+  moreOpen.value = false
+}
+function onMoreKey(event: KeyboardEvent): void {
+  if (moreOpen.value && event.key === 'Escape') moreOpen.value = false
+}
 let phoneMedia: MediaQueryList | null = null
 function onPhoneChange(event: MediaQueryListEvent): void {
   onPhone.value = event.matches
@@ -850,6 +871,11 @@ onMounted(() => {
   phoneMedia = window.matchMedia(PHONE_QUERY)
   onPhone.value = phoneMedia.matches
   phoneMedia.addEventListener('change', onPhoneChange)
+  narrowMedia = window.matchMedia(NARROW_ROW)
+  narrowRow.value = narrowMedia.matches
+  narrowMedia.addEventListener('change', onNarrowChange)
+  document.addEventListener('pointerdown', onMorePointer)
+  document.addEventListener('keydown', onMoreKey)
 })
 
 onMounted(async () => {
@@ -883,6 +909,9 @@ onBeforeUnmount(() => {
   // Leaving the reader always restores the chrome.
   ui.exitFocus()
   phoneMedia?.removeEventListener('change', onPhoneChange)
+  narrowMedia?.removeEventListener('change', onNarrowChange)
+  document.removeEventListener('pointerdown', onMorePointer)
+  document.removeEventListener('keydown', onMoreKey)
 })
 </script>
 
@@ -912,64 +941,105 @@ onBeforeUnmount(() => {
         <!-- EPUB only: a PDF's pages are baked, one per sheet. On a phone this
              button asks the OTHER question — pages or one long strip — because
              a second page was never going to fit beside the first. -->
+        <TypeMenu v-if="book.format === 'epub'" ref="typeMenuRef" class="type-tool passage-idle" />
+        <!-- A phone's row (under 600px) holds only what is reached for while
+             reading, each a finger wide: page view, focus, read aloud and
+             the page's light fold into "⋯", as labelled rows (2026-12-05).
+             Wider, the group dissolves into the row (display: contents). -->
         <button
-          v-if="book.format === 'epub'"
+          v-if="narrowRow"
+          ref="moreToggleRef"
           type="button"
-          class="page-theme-btn"
-          data-testid="spread-toggle"
-          :aria-pressed="onPhone ? ui.flow === 'scroll' : ui.spread === 'double'"
-          :aria-label="layoutLabel"
-          :title="layoutLabel"
-          @click="onPhone ? ui.toggleFlow() : ui.toggleSpread()"
+          class="page-theme-btn more-toggle"
+          data-testid="more-tools-toggle"
+          aria-haspopup="menu"
+          :aria-expanded="moreOpen"
+          :aria-label="t('reader.moreTools')"
+          :title="t('reader.moreTools')"
+          @click="moreOpen = !moreOpen"
         >
-          <span class="morph-stack" aria-hidden="true">
-            <IconSpread mode="single" class="pt-icon" :class="{ off: layoutIcon !== 'single' }" />
-            <IconSpread mode="double" class="pt-icon" :class="{ off: layoutIcon !== 'double' }" />
-            <IconSpread mode="scroll" class="pt-icon" :class="{ off: layoutIcon !== 'scroll' }" />
-          </span>
+          <span class="more-dots" aria-hidden="true"><i></i><i></i><i></i></span>
         </button>
-        <TypeMenu v-if="book.format === 'epub'" ref="typeMenuRef" />
-        <button
-          type="button"
-          class="page-theme-btn passage-idle"
-          data-testid="focus-toggle"
-          :aria-pressed="ui.focusMode"
-          :aria-label="ui.focusMode ? t('reader.focusLeave') : t('reader.focusEnter')"
-          :title="ui.focusMode ? t('reader.focusLeave') : t('reader.focusEnter')"
-          @click="toggleFocus"
+        <div
+          ref="moreToolsRef"
+          class="more-tools"
+          :class="{ folded: narrowRow, open: moreOpen }"
+          :role="narrowRow ? 'menu' : undefined"
+          data-testid="more-tools"
+          @click="narrowRow && (moreOpen = false)"
         >
-          <IconFocus class="ctl-fixed" aria-hidden="true" />
-        </button>
-        <button
-          v-if="readAloud.supported"
-          type="button"
-          class="page-theme-btn read-aloud-btn"
-          data-testid="read-aloud"
-          :aria-pressed="readAloud.status !== 'idle'"
-          :aria-label="readAloud.status === 'idle' ? t('reader.readAloud') : t('readAloud.stop')"
-          :title="readAloud.status === 'idle' ? t('reader.readAloud') : t('readAloud.stop')"
-          @click="toggleReadAloud"
-        >
-          <IconVoice
-            class="ctl-fixed"
-            :speaking="readAloud.status === 'playing'"
-            aria-hidden="true"
-          />
-        </button>
-        <button
-          type="button"
-          class="page-theme-btn passage-idle"
-          data-testid="page-theme-toggle"
-          :aria-pressed="ui.pageTheme === 'dark'"
-          :aria-label="ui.pageTheme === 'dark' ? t('reader.pageLight') : t('reader.pageDark')"
-          :title="ui.pageTheme === 'dark' ? t('reader.pageLight') : t('reader.pageDark')"
-          @click="ui.togglePageTheme()"
-        >
-          <span class="morph-stack" aria-hidden="true">
-            <IconDaylight mode="light" class="pt-icon" :class="{ off: ui.pageTheme !== 'light' }" />
-            <IconDaylight mode="dark" class="pt-icon" :class="{ off: ui.pageTheme !== 'dark' }" />
-          </span>
-        </button>
+          <button
+            v-if="book.format === 'epub'"
+            type="button"
+            class="page-theme-btn"
+            data-testid="spread-toggle"
+            :aria-pressed="onPhone ? ui.flow === 'scroll' : ui.spread === 'double'"
+            :aria-label="layoutLabel"
+            :title="layoutLabel"
+            @click="onPhone ? ui.toggleFlow() : ui.toggleSpread()"
+          >
+            <span class="morph-stack" aria-hidden="true">
+              <IconSpread mode="single" class="pt-icon" :class="{ off: layoutIcon !== 'single' }" />
+              <IconSpread mode="double" class="pt-icon" :class="{ off: layoutIcon !== 'double' }" />
+              <IconSpread mode="scroll" class="pt-icon" :class="{ off: layoutIcon !== 'scroll' }" />
+            </span>
+            <span v-if="narrowRow" class="more-label">{{ layoutLabel }}</span>
+          </button>
+          <button
+            type="button"
+            class="page-theme-btn"
+            data-testid="focus-toggle"
+            :aria-pressed="ui.focusMode"
+            :aria-label="ui.focusMode ? t('reader.focusLeave') : t('reader.focusEnter')"
+            :title="ui.focusMode ? t('reader.focusLeave') : t('reader.focusEnter')"
+            @click="toggleFocus"
+          >
+            <IconFocus class="ctl-fixed" aria-hidden="true" />
+            <span v-if="narrowRow" class="more-label">{{
+              ui.focusMode ? t('reader.focusLeave') : t('reader.focusEnter')
+            }}</span>
+          </button>
+          <button
+            v-if="readAloud.supported"
+            type="button"
+            class="page-theme-btn read-aloud-btn"
+            data-testid="read-aloud"
+            :aria-pressed="readAloud.status !== 'idle'"
+            :aria-label="readAloud.status === 'idle' ? t('reader.readAloud') : t('readAloud.stop')"
+            :title="readAloud.status === 'idle' ? t('reader.readAloud') : t('readAloud.stop')"
+            @click="toggleReadAloud"
+          >
+            <IconVoice
+              class="ctl-fixed"
+              :speaking="readAloud.status === 'playing'"
+              aria-hidden="true"
+            />
+            <span v-if="narrowRow" class="more-label">{{
+              readAloud.status === 'idle' ? t('reader.readAloud') : t('readAloud.stop')
+            }}</span>
+          </button>
+          <button
+            type="button"
+            class="page-theme-btn"
+            data-testid="page-theme-toggle"
+            :aria-pressed="ui.pageTheme === 'dark'"
+            :aria-label="ui.pageTheme === 'dark' ? t('reader.pageLight') : t('reader.pageDark')"
+            :title="ui.pageTheme === 'dark' ? t('reader.pageLight') : t('reader.pageDark')"
+            @click="ui.togglePageTheme()"
+          >
+            <span class="morph-stack" aria-hidden="true">
+              <IconDaylight
+                mode="light"
+                class="pt-icon"
+                :class="{ off: ui.pageTheme !== 'light' }"
+              />
+              <IconDaylight mode="dark" class="pt-icon" :class="{ off: ui.pageTheme !== 'dark' }" />
+            </span>
+            <span v-if="narrowRow" class="more-label">{{
+              ui.pageTheme === 'dark' ? t('reader.pageLight') : t('reader.pageDark')
+            }}</span>
+          </button>
+        </div>
         <!-- Two things to do with a word you have just chosen, side by side:
              ask what it means, or mark it. The gloss is offered only for a
              word or a very short phrase — anything longer is a question for
@@ -1062,7 +1132,7 @@ onBeforeUnmount(() => {
         </div>
         <button
           type="button"
-          class="page-theme-btn"
+          class="page-theme-btn passage-idle"
           data-testid="toggle-annotations"
           :aria-pressed="sidePanel === 'annotations'"
           :aria-label="t('reader.marksPanel')"
@@ -1073,7 +1143,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="page-theme-btn"
+          class="page-theme-btn passage-idle"
           data-testid="toggle-search"
           :aria-pressed="sidePanel === 'search'"
           :aria-label="t('reader.searchBook')"
@@ -1372,15 +1442,124 @@ onBeforeUnmount(() => {
   height: 16px;
   display: block;
 }
+/* A finger-wide button (main.css) with a pencil-wide icon looks empty. */
+@media (pointer: coarse) {
+  .ctl-fixed {
+    width: 20px;
+    height: 20px;
+  }
+}
 
-/* On a phone the row has room for its own buttons and the full palette, and
-   no more. A chosen passage brings its own — Cite, and the gloss for a word —
-   so while it waits, the two buttons that have nothing to do with a passage
-   (focus, the page's light) step aside, and come back once it is marked or
-   let go. Without this the last colours were cut off (probe-ink, 390px). */
-@media (max-width: 560px) {
+/* ————— the row on a wider screen: the group is part of it —————
+   The tools that fold into "⋯" on a phone sit in their usual places: page
+   view first, then the text menu, then focus, read aloud, the page's light. */
+.more-tools:not(.folded) {
+  display: contents;
+}
+.more-tools:not(.folded) [data-testid='spread-toggle'] {
+  order: -2;
+}
+.reader-header .type-tool {
+  order: -1;
+}
+
+/* ————— a phone's row (under 600px, 2026-12-05) —————
+   Every tool a finger wide (main.css), so only those reached for while
+   reading stay in the row: the text menu, ink, bookmarks, search, and "⋯"
+   at the end, which opens the rest as labelled rows. A chosen passage brings
+   its own (Cite, the gloss, translate); while it waits the text menu steps
+   aside to make room, and comes back once it is marked or let go. The ink's
+   colours open on a row of their own, under the tools. */
+@media (max-width: 599px) {
+  .reader-header {
+    position: relative;
+    gap: 0.4rem;
+  }
+  .reader-header .type-tool {
+    order: 0;
+  }
   .reader-header.passage-chosen .passage-idle {
     display: none;
+  }
+  .more-toggle {
+    order: 10;
+  }
+  .more-dots {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .more-dots i {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .more-tools.folded {
+    display: none;
+  }
+  .more-tools.folded.open {
+    position: absolute;
+    top: calc(100% + 0.2rem);
+    inset-inline-end: 0;
+    z-index: 45;
+    display: flex;
+    flex-direction: column;
+    min-width: 14rem;
+    padding: 0.35rem;
+    background: var(--bg-panel);
+    border: 1px solid var(--hair);
+    border-radius: 4px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
+  }
+  /* In the menu, a tool is a row: its icon, then what it does. */
+  .reader-header .more-tools.folded :deep(.page-theme-btn) {
+    width: 100%;
+    height: auto;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.75rem;
+    padding: 0 0.7rem;
+    border: 0;
+    border-radius: 3px;
+    background: none;
+  }
+  .reader-header .more-tools.folded :deep(.page-theme-btn:hover),
+  .reader-header .more-tools.folded :deep(.page-theme-btn:focus-visible) {
+    background: var(--bg-raise);
+  }
+  .more-label {
+    font-family: var(--font-serif);
+    font-size: 0.98rem;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text);
+  }
+  /* The colours open ABOVE the tools, over the top bar. A phone's row has
+     no room for the passage tools and five finger-wide wells together;
+     hung under the row they fell on the very words being marked, and a
+     second row would move those words as they were chosen. Over the app's
+     title nothing is lost for the moment it takes to pick a colour. */
+  .reader-header .ink-wrap.open .ink-strip {
+    position: absolute;
+    bottom: calc(100% + 0.35rem);
+    inset-inline-end: 0;
+    /* Over the top bar (70), under the assistant when it owns the screen (90). */
+    z-index: 75;
+    max-width: none;
+    padding: 0.3rem 0.45rem;
+    gap: 0.4rem;
+    background: var(--bg-panel);
+    border: 1px solid var(--hair);
+    border-radius: 999px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+  }
+  /* In focus mode the tools slide in at the very top of the screen, over the
+     page already: there is nothing above them, so the colours hang below. */
+  .reader-header.peek .ink-wrap.open .ink-strip {
+    bottom: auto;
+    top: calc(100% + 0.35rem);
   }
 }
 
@@ -1451,8 +1630,11 @@ onBeforeUnmount(() => {
    the side too (since 2026-11-23): it used to drop the tools to a row of
    their own, so opening it pushed the whole book down a row and closing it
    pulled it back up. Now the assistant starts level with the page, under
-   the tools, and nothing above the page moves. */
-@media (min-width: 900px) {
+   the tools, and nothing above the page moves.
+   With a pointer only: on a touch tablet the tools are a finger wide each
+   (main.css) and no longer fit beside the name, place and cost — they keep
+   the row of their own they have in portrait (2026-12-05). */
+@media (min-width: 900px) and (pointer: fine) {
   .reader .reader-header:not(.peek) {
     position: absolute;
     top: 0.72rem;
@@ -1740,6 +1922,16 @@ onBeforeUnmount(() => {
   padding-inline-start: 0.28rem;
   max-width: 12rem;
   opacity: 1;
+}
+/* Touch: five finger-wide wells are wider than the pencil-sized strip, and
+   the ring stands as tall as the buttons it holds. */
+@media (pointer: coarse) {
+  .ink-wrap {
+    height: 44px;
+  }
+  .ink-wrap.open .ink-strip {
+    max-width: 20rem;
+  }
 }
 .reader-header .ink-strip .hl-dot {
   flex-shrink: 0;
