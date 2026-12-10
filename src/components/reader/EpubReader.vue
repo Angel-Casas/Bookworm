@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { suppressMultiClickSelection } from '@/lib/tapZone'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isTextEntryTarget } from '@/lib/keyboard'
 import { isShortcutKey } from '@/lib/shortcuts'
@@ -379,6 +380,24 @@ function flowMode(): 'scrolled-doc' | 'paginated' {
 
 const scrolling = (): boolean => props.flow === 'scroll'
 
+/**
+ * Where an iframe-space x falls across the visible pane, 0..1 — or null when
+ * scrolling, which has no page edges and so no turning bands.
+ */
+function paneFraction(iframeX: number): number | null {
+  if (scrolling()) return null
+  const iframeRect = container.value?.querySelector('iframe')?.getBoundingClientRect()
+  const paneRect = container.value?.getBoundingClientRect()
+  if (!iframeRect || !paneRect || paneRect.width === 0) return null
+  const fraction = (iframeRect.left + iframeX - paneRect.left) / paneRect.width
+  return Math.min(Math.max(fraction, 0), 1)
+}
+
+/** The element the tap zones are measured across (for the first-open hint). */
+function paneElement(): HTMLElement | null {
+  return scrolling() ? null : (container.value ?? null)
+}
+
 watch(
   () => props.flow,
   async () => {
@@ -514,6 +533,24 @@ onMounted(async () => {
     })
     // Before anything else looks at a section's size: see tuckParkedElements.
     rendition.hooks.content.register((contents: SectionContents) => tuckParkedElements(contents))
+    // Quick taps turn pages: no double-tap zoom (which also holds every tap
+    // back ~300ms to see if a second one follows) and no grey tap flash.
+    rendition.hooks.content.register((contents: SectionContents) => {
+      const root = contents.document?.documentElement
+      if (!root) return
+      root.style.touchAction = 'manipulation'
+      root.style.setProperty('-webkit-tap-highlight-color', 'transparent')
+      // Clicking fast in a turning band is a run of page turns, not a
+      // double/triple click asking for a word or a paragraph: hold back the
+      // browser's multi-click selection there (lib/tapZone). Listened for
+      // here, on the section's own document, because epub.js relays its
+      // events from PASSIVE listeners, where preventDefault does nothing.
+      contents.document.addEventListener('mousedown', (event: MouseEvent) => {
+        if (suppressMultiClickSelection(paneFraction(event.clientX), event.detail)) {
+          event.preventDefault()
+        }
+      })
+    })
     // New section views arrive as bare documents; restyle each as it renders.
     rendition.on('rendered', () => applyPageTheme())
     // Two pages really side by side (a narrow window shows one, whatever
@@ -622,15 +659,7 @@ onMounted(async () => {
       }
       // Scrolling has no page edges to tap: a tap is only ever "show me the
       // chrome", which is what the middle of the pane means.
-      const iframeRect = container.value?.querySelector('iframe')?.getBoundingClientRect()
-      const paneRect = container.value?.getBoundingClientRect()
-      if (scrolling() || !iframeRect || !paneRect || paneRect.width === 0) {
-        emit('pageTap', 0.5)
-        return
-      }
-      const viewportX = iframeRect.left + event.clientX
-      const fraction = (viewportX - paneRect.left) / paneRect.width
-      emit('pageTap', Math.min(Math.max(fraction, 0), 1))
+      emit('pageTap', paneFraction(event.clientX) ?? 0.5)
     })
 
     // Swipes, from the relayed touch events.
@@ -841,6 +870,7 @@ defineExpose({
   next,
   previous,
   refit,
+  paneElement,
   speechSource: speech.source,
 })
 

@@ -6,6 +6,9 @@ import { useReadAloudStore } from '@/stores/readAloud'
 import { useCastStore } from '@/stores/cast'
 import type { SpeechSource } from '@/lib/speech'
 import ReadAloudBar from '@/components/reader/ReadAloudBar.vue'
+import PageZoneHint from '@/components/reader/PageZoneHint.vue'
+import { EDGE_TURNS_LEARNED, parseEdgeTurns, shouldShowZoneHint, tapZone } from '@/lib/tapZone'
+import { PAGE_ZONE_TURNS_KEY, readPref, writePref } from '@/services/firstRun'
 import IconVoice from '@/components/icons/IconVoice.vue'
 import { saveFile } from '@/services/download'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -131,6 +134,7 @@ const readerRef = ref<{
   next: () => void
   previous: () => void
   refit: () => void
+  paneElement: () => HTMLElement | null
   speechSource: () => SpeechSource | null | Promise<SpeechSource | null>
   citationDetails: (position: string) => Promise<SourceDetails>
 } | null>(null)
@@ -442,13 +446,58 @@ function onPageTap(fraction: number): void {
     return
   }
   if ((window.getSelection()?.toString() ?? '').trim().length > 0) return
-  if (fraction < 0.28) readerRef.value?.previous()
-  else if (fraction > 0.72) readerRef.value?.next()
+  const zone = tapZone(fraction)
+  if (zone !== 'middle') countEdgeTurn()
+  if (zone === 'previous') readerRef.value?.previous()
+  else if (zone === 'next') readerRef.value?.next()
   else if (ui.focusMode) ui.exitFocus()
 }
 
+/**
+ * Where the page turns (PageZoneHint): the two bands glow twice and fade on
+ * the first open of every NEW book, until the reader has turned a few pages
+ * with them (lib/tapZone) — so a reader who missed it once meets it again on
+ * their next book, and one who uses the edges stops seeing it. Never on a
+ * reopen. Waits for the page to be laid out and for the tour to be over; a
+ * scrolling book has no bands.
+ */
+let edgeTurns = parseEdgeTurns(readPref(PAGE_ZONE_TURNS_KEY))
+const zoneHintPending = ref(false)
+const zoneHintPane = ref<HTMLElement | null>(null)
+
+/** A page turned with an edge: the hint has done its job, and once the edges
+ *  are learned no new book shows it. Counting stops there (no more writes). */
+function countEdgeTurn(): void {
+  if (zoneHintPane.value) finishZoneHint()
+  if (edgeTurns >= EDGE_TURNS_LEARNED) return
+  edgeTurns++
+  writePref(PAGE_ZONE_TURNS_KEY, String(edgeTurns))
+}
+
+function maybeShowZoneHint(): void {
+  if (!zoneHintPending.value || zoneHintPane.value || tour.active) return
+  void nextTick(() => {
+    if (!zoneHintPending.value || zoneHintPane.value || tour.active) return
+    zoneHintPane.value = readerRef.value?.paneElement() ?? null
+  })
+}
+
+function finishZoneHint(): void {
+  zoneHintPane.value = null
+  zoneHintPending.value = false
+}
+
+watch(
+  () => tour.active,
+  (active) => {
+    if (active) zoneHintPane.value = null
+    else maybeShowZoneHint()
+  },
+)
+
 function onSwipe(direction: 'left' | 'right'): void {
   if (inkShowing.value || editingHl.value) return
+  if (zoneHintPane.value) finishZoneHint()
   if (direction === 'left') readerRef.value?.next()
   else readerRef.value?.previous()
 }
@@ -595,6 +644,7 @@ const readFraction = computed(() => readingProgress(pageCount.value))
 
 function onPageMetrics(current: number, total: number): void {
   pageCount.value = { current, total }
+  maybeShowZoneHint()
   // The count often lands after the position it belongs to, so the progress is
   // saved from here as well as from the relocation.
   session.saveProgress()
@@ -987,6 +1037,8 @@ onMounted(async () => {
   // Before it is stamped over: how long the reader has been away decides
   // whether the assistant leads with "Where was I?" (lib/openings).
   previousVisitAt.value = meta.lastOpenedAt
+  // Also before the stamp: a book never opened is a new book (PageZoneHint).
+  zoneHintPending.value = shouldShowZoneHint({ firstOpen: meta.lastOpenedAt == null, edgeTurns })
   // markOpened returns the stamped record; taking it back keeps this view's
   // copy current so the next save does not write the old stamp over it.
   const opened = await library.markOpened(props.id)
@@ -1354,6 +1406,12 @@ onBeforeUnmount(() => {
             @page-tap="onPageTap"
             @swipe="onSwipe"
             @page-metrics="onPageMetrics"
+          />
+          <PageZoneHint
+            v-if="zoneHintPane"
+            :pane="zoneHintPane"
+            :page-theme="ui.pageTheme"
+            @done="finishZoneHint"
           />
           <Transition name="chrome-fade">
             <button

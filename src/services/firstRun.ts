@@ -34,6 +34,9 @@ export const LANGUAGE_KEY = 'bookworm.language.v1'
 export const LANGUAGE_HINT_KEY = 'bookworm.languageHintSeen.v1'
 export const TOUR_SEEN_KEY = 'bookworm.tourSeen.v1'
 export const INSTALL_HINT_KEY = 'bookworm.installHintSeen.v1'
+/** How many pages the reader has turned with the page's edges, counted up to
+ *  lib/tapZone's EDGE_TURNS_LEARNED: until then new books show PageZoneHint. */
+export const PAGE_ZONE_TURNS_KEY = 'bookworm.pageZoneTurns.v1'
 /** Set once the landing page has been shown: after that the app opens on the
  *  shelf, and the landing page is where the medallion takes you. */
 export const LANDING_SEEN_KEY = 'bookworm.landingSeen.v1'

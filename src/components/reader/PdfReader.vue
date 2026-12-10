@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { suppressMultiClickSelection } from '@/lib/tapZone'
 import type { SourceDetails } from '@/lib/cite'
 import { rangeForQuote } from '@/services/passageRange'
 import PagerButton from '@/components/reader/PagerButton.vue'
@@ -208,6 +209,23 @@ let pointerDownY = 0
 function onPointerDown(event: MouseEvent): void {
   pointerDownX = event.clientX
   pointerDownY = event.clientY
+  // Clicking fast in a turning band is a run of page turns, not a
+  // double/triple click asking for a word or a paragraph (lib/tapZone).
+  if (suppressMultiClickSelection(paneFraction(event.clientX), event.detail)) {
+    event.preventDefault()
+  }
+}
+
+/** Where a viewport x falls across the page pane, 0..1. */
+function paneFraction(clientX: number): number | null {
+  const rect = pageContainerRef.value?.getBoundingClientRect()
+  if (!rect || rect.width === 0) return null
+  return Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1)
+}
+
+/** The element the tap zones are measured across (for the first-open hint). */
+function paneElement(): HTMLElement | null {
+  return pageContainerRef.value ?? null
 }
 
 /** Plain clicks on the page become tap-zone navigation (the view decides). */
@@ -219,11 +237,8 @@ function onContainerClick(event: MouseEvent): void {
   // selection is not a page tap.
   if ((event.target as HTMLElement | null)?.closest('span[data-hl-id]')) return
   if ((window.getSelection()?.toString() ?? '').trim().length > 0) return
-  const container = pageContainerRef.value
-  if (!container) return
-  const rect = container.getBoundingClientRect()
-  if (rect.width === 0) return
-  emit('pageTap', Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1))
+  const fraction = paneFraction(event.clientX)
+  if (fraction !== null) emit('pageTap', fraction)
 }
 
 let touchStartX = 0
@@ -450,6 +465,7 @@ defineExpose({
   next,
   previous,
   refit,
+  paneElement,
   speechSource: speechSourceFor,
 })
 
@@ -557,6 +573,10 @@ onBeforeUnmount(() => {
 .page-container {
   position: relative;
   flex: 1;
+  /* Quick taps turn pages: no double-tap zoom holding each tap back, no grey
+     tap flash. Pinch-zoom and panning are untouched. */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--hair-soft);
