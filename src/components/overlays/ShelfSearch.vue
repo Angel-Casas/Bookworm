@@ -26,6 +26,7 @@ import { useI18n } from '@/i18n'
 import OverlayShell from './OverlayShell.vue'
 import IconLamp from '@/components/icons/IconLamp.vue'
 import IconNote from '@/components/icons/IconNote.vue'
+import IconAnnotate from '@/components/icons/IconAnnotate.vue'
 import IconQuill from '@/components/icons/IconQuill.vue'
 import BookThumb from '@/components/shelves/BookThumb.vue'
 
@@ -247,6 +248,11 @@ const progress = computed(() =>
                   aria-hidden="true"
                 />
                 <IconNote v-else-if="hit.markType === 'note'" class="tag" aria-hidden="true" />
+                <IconAnnotate
+                  v-else-if="hit.markType === 'annotation'"
+                  class="tag"
+                  aria-hidden="true"
+                />
                 <IconLamp v-else class="tag" :lit="true" aria-hidden="true" />
                 {{ t('shelf.kindMark') }}
               </template>

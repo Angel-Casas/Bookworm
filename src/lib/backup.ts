@@ -6,6 +6,7 @@ import { mergeDays } from './readingStats'
 import { readCast, type BookCast } from './cast'
 import { readQuizRecord, type QuizRecord } from './quizHistory'
 import { readCard, type Flashcard } from './cards'
+import { readInkPage, type InkPage } from './ink'
 import type { Annotation, BookMeta } from './types'
 
 export const BACKUP_VERSION = 1 as const
@@ -65,6 +66,8 @@ export interface BackupManifest {
   quizzes?: QuizRecord[]
   /** Flashcards kept, with their schedules (lib/cards). Absent from older backups. */
   cards?: Flashcard[]
+  /** Handwriting, a page at a time (lib/ink). Absent from older backups. */
+  ink?: InkPage[]
 }
 
 export function buildManifest(
@@ -78,6 +81,7 @@ export function buildManifest(
   cast: BookCast[] = [],
   quizzes: QuizRecord[] = [],
   cards: Flashcard[] = [],
+  ink: InkPage[] = [],
 ): BackupManifest {
   return {
     version: BACKUP_VERSION,
@@ -93,6 +97,7 @@ export function buildManifest(
     ...(cast.length > 0 ? { cast } : {}),
     ...(quizzes.length > 0 ? { quizzes } : {}),
     ...(cards.length > 0 ? { cards } : {}),
+    ...(ink.length > 0 ? { ink } : {}),
     shelves,
   }
 }
@@ -137,6 +142,9 @@ export function validateManifest(data: unknown): BackupManifest {
   const cards = (Array.isArray(data.cards) ? data.cards : [])
     .map((card) => readCard(card, 0))
     .filter((c): c is Flashcard => c !== null)
+  const ink = (Array.isArray(data.ink) ? data.ink : [])
+    .map(readInkPage)
+    .filter((page): page is InkPage => page !== null)
   const shelves = Array.isArray(data.shelves) ? data.shelves : []
   return {
     version: BACKUP_VERSION,
@@ -170,6 +178,7 @@ export function validateManifest(data: unknown): BackupManifest {
     ...(cast.length > 0 ? { cast } : {}),
     ...(quizzes.length > 0 ? { quizzes } : {}),
     ...(cards.length > 0 ? { cards } : {}),
+    ...(ink.length > 0 ? { ink } : {}),
     shelves: shelves.filter((name): name is string => typeof name === 'string'),
   }
 }

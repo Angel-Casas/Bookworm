@@ -35,6 +35,23 @@ export function highlightWash(hex: string, alpha = 0.5): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
+/**
+ * The ink's own colour, deepened: the dashed line under a highlight that
+ * carries an annotation. A pastel is chosen to sit BEHIND text, so at full
+ * strength it is still too faint for a line of its own; mixing it toward
+ * black by `amount` keeps the hue and gives it weight.
+ */
+export function deepenInk(hex: string, amount = 0.45): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim())
+  const value = match ? parseInt(match[1] ?? '', 16) : 0xf2dd88
+  const keep = 1 - Math.min(Math.max(amount, 0), 1)
+  const channel = (shift: number) =>
+    Math.round(((value >> shift) & 0xff) * keep)
+      .toString(16)
+      .padStart(2, '0')
+  return `#${channel(16)}${channel(8)}${channel(0)}`
+}
+
 export interface SegmentRange {
   firstSegment: number
   lastSegment: number

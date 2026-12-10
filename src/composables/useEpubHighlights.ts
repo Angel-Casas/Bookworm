@@ -6,7 +6,8 @@
  */
 import { watch, type Ref } from 'vue'
 import type { Rendition } from 'epubjs'
-import { DEFAULT_HIGHLIGHT_HEX } from '@/lib/highlight'
+import { DEFAULT_HIGHLIGHT_HEX, deepenInk } from '@/lib/highlight'
+import { isAnnotated } from '@/lib/annotate'
 import type { Annotation } from '@/lib/types'
 import { annotationLayer } from '@/services/epubInternals'
 
@@ -28,7 +29,7 @@ export function useEpubHighlights(options: EpubHighlightOptions): {
 } {
   /** Marks already drawn once: a redraw (a new page, the night theme) does not settle them again. */
   const settled = new Set<string>()
-  const appliedHighlights = new Map<string, { cfi: string; color: string }>()
+  const appliedHighlights = new Map<string, { cfi: string; color: string; annotated: boolean }>()
 
   /** Clicking a wash opens the editor. The marks pane proxies iframe clicks
    *  onto its marks with a CLONED event that loses clientX/Y (Object.assign
@@ -83,7 +84,12 @@ export function useEpubHighlights(options: EpubHighlightOptions): {
     for (const [id, applied] of appliedHighlights) {
       const want = wanted.get(id)
       // Gone, or recolored: redraw from scratch.
-      if (want && (want.color ?? DEFAULT_HIGHLIGHT_HEX) === applied.color) continue
+      if (
+        want &&
+        (want.color ?? DEFAULT_HIGHLIGHT_HEX) === applied.color &&
+        isAnnotated(want) === applied.annotated
+      )
+        continue
       try {
         layer.remove(applied.cfi, 'highlight')
       } catch {
@@ -94,6 +100,7 @@ export function useEpubHighlights(options: EpubHighlightOptions): {
     for (const [id, item] of wanted) {
       if (appliedHighlights.has(id)) continue
       const color = item.color ?? DEFAULT_HIGHLIGHT_HEX
+      const annotated = isAnnotated(item)
       try {
         // A mark made a moment ago settles in (DES-23); older ones just appear.
         const fresh = Date.now() - item.createdAt < FRESH_MS && !settled.has(id)
@@ -106,8 +113,17 @@ export function useEpubHighlights(options: EpubHighlightOptions): {
           'fill-opacity': dark ? '0.3' : '0.55',
           'mix-blend-mode': dark ? 'screen' : 'multiply',
           cursor: 'pointer',
+          // Something written on it: each line's wash gets a dashed edge in
+          // its own ink, deepened — the epub's version of the PDF's underline.
+          ...(annotated
+            ? {
+                stroke: deepenInk(color, dark ? 0.1 : 0.5),
+                'stroke-width': '1',
+                'stroke-dasharray': '3 2',
+              }
+            : {}),
         })
-        appliedHighlights.set(id, { cfi: item.position, color })
+        appliedHighlights.set(id, { cfi: item.position, color, annotated })
       } catch (cause) {
         console.warn('[bookworm] could not draw highlight', cause)
       }

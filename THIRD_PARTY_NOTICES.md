@@ -21,6 +21,7 @@ packages), unmodified except for subsetting by script:
 | epub.js | BSD-2-Clause | https://github.com/futurepress/epub.js |
 | PDF.js (pdfjs-dist) | Apache-2.0 | https://github.com/mozilla/pdf.js |
 | fflate | MIT | https://github.com/101arrowz/fflate |
+| perfect-freehand | MIT | https://github.com/steveruizok/perfect-freehand |
 | idb | ISC | https://github.com/jakearchibald/idb |
 | Vue, Vue Router | MIT | https://github.com/vuejs |
 | Pinia | MIT | https://github.com/vuejs/pinia |

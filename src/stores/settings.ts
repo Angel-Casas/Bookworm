@@ -43,6 +43,9 @@ interface PersistedSettings {
   messageCapUsd: number | null
   /** How the assistant explains: simply or in detail (lib/prompt). */
   explainStyle: ExplainStyle
+  /** Send the reader's annotations with a question (lib/readerNotes). Off
+   *  until asked for: they cost tokens on every question. */
+  notesToAssistant: boolean
 }
 
 function readPersisted(): PersistedSettings {
@@ -64,6 +67,7 @@ function readPersisted(): PersistedSettings {
         spineModelId: isSpineModel(parsed.spineModelId) ? parsed.spineModelId : DEFAULT_SPINE_MODEL,
         messageCapUsd: normalizeMessageCap(parsed.messageCapUsd),
         explainStyle: normalizeExplainStyle(parsed.explainStyle),
+        notesToAssistant: parsed.notesToAssistant === true,
       }
     }
   } catch {
@@ -76,6 +80,7 @@ function readPersisted(): PersistedSettings {
     spineModelId: DEFAULT_SPINE_MODEL,
     messageCapUsd: DEFAULT_MESSAGE_CAP_USD,
     explainStyle: DEFAULT_EXPLAIN_STYLE,
+    notesToAssistant: false,
   }
 }
 
@@ -87,6 +92,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const spineModelId = ref(persisted.spineModelId)
   const messageCapUsd = ref<number | null>(persisted.messageCapUsd)
   const explainStyle = ref<ExplainStyle>(persisted.explainStyle)
+  const notesToAssistant = ref(persisted.notesToAssistant)
   const models = ref<NanoModel[]>([])
   const modelsLoading = ref(false)
   /** Why the model list would not load, classified — and always offered as a
@@ -95,7 +101,15 @@ export const useSettingsStore = defineStore('settings', () => {
   const modelsFailure = ref<Failure | null>(null)
 
   watch(
-    [apiKey, modelId, favoriteModelIds, spineModelId, messageCapUsd, explainStyle],
+    [
+      apiKey,
+      modelId,
+      favoriteModelIds,
+      spineModelId,
+      messageCapUsd,
+      explainStyle,
+      notesToAssistant,
+    ],
     () => {
       try {
         localStorage.setItem(
@@ -107,6 +121,7 @@ export const useSettingsStore = defineStore('settings', () => {
             spineModelId: spineModelId.value,
             messageCapUsd: messageCapUsd.value,
             explainStyle: explainStyle.value,
+            notesToAssistant: notesToAssistant.value,
           }),
         )
       } catch {
@@ -215,6 +230,7 @@ export const useSettingsStore = defineStore('settings', () => {
     spineModelId,
     messageCapUsd,
     explainStyle,
+    notesToAssistant,
     setMessageCap,
     models,
     modelsLoading,

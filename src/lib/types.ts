@@ -63,8 +63,15 @@ export interface ImportedBook {
  * A mark left in a book. Notes are answers the reader chose to keep: a good
  * answer is worth as much as a highlight, and a chat that scrolls away is the
  * wrong place to store one.
+ *
+ * An `'annotation'` is what the reader WROTE about a place in the book, with
+ * no passage chosen: a page's margin, in effect. (A thought about a passage
+ * is a highlight carrying a `comment`.) The type shares its word with the
+ * `Annotation` record itself because that is what readers call it — and the
+ * panel's tab says "Annotations"; in code, `lib/annotate.isAnnotated` is the
+ * question "did the reader write something here?".
  */
-export type AnnotationType = 'bookmark' | 'highlight' | 'note'
+export type AnnotationType = 'bookmark' | 'highlight' | 'note' | 'annotation'
 
 export interface Annotation {
   id: string
@@ -78,6 +85,14 @@ export interface Annotation {
   text: string | null
   /** Pastel wash hex for highlights (null/absent for bookmarks). */
   color?: string | null
+  /** What the reader wrote: on a highlight, a thought about the passage; on
+   *  an `'annotation'`, the annotation itself. Absent/null when nothing was
+   *  written. Always read back through `lib/annotate.cleanComment` before it
+   *  is stored. */
+  comment?: string | null
+  /** The reader drew on it: an ink card is kept in the ink store under this
+   *  mark's id (lib/ink, ADR-055). */
+  sketch?: boolean
   /** A kept quiz result carries the quiz itself, so it can be played again:
    *  a KeptQuiz (lib/quizPlay), always read back through `readKeptQuiz` — it
    *  may have come from a backup. */

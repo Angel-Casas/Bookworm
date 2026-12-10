@@ -2,10 +2,14 @@
 import type { SourceDetails } from '@/lib/cite'
 import { rangeForQuote } from '@/services/passageRange'
 import PagerButton from '@/components/reader/PagerButton.vue'
+import InkLayer from '@/components/reader/InkLayer.vue'
+import InkToolbar from '@/components/reader/InkToolbar.vue'
+import { useInkStore } from '@/stores/ink'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { clampPage, parsePdfPosition } from '@/lib/position'
 import { isTextEntryTarget } from '@/lib/keyboard'
-import { DEFAULT_HIGHLIGHT_HEX, highlightWash, locateInSegments } from '@/lib/highlight'
+import { DEFAULT_HIGHLIGHT_HEX, deepenInk, highlightWash, locateInSegments } from '@/lib/highlight'
+import { isAnnotated } from '@/lib/annotate'
 import type { Annotation } from '@/lib/types'
 import { useI18n } from '@/i18n'
 import { loadPdfjs } from '@/services/pdfjs'
@@ -17,6 +21,8 @@ const props = defineProps<{
   initialPosition: string | null
   highlights?: readonly Annotation[]
   pageTheme?: 'light' | 'dark'
+  /** Whose handwriting to show over the page (ADR-054); absent, none. */
+  bookId?: string
 }>()
 const emit = defineEmits<{
   positionChange: [position: string]
@@ -40,6 +46,10 @@ const pageContainerRef = ref<HTMLDivElement | null>(null)
 const currentPage = ref(1)
 const pageCount = ref(0)
 const error = ref<string | null>(null)
+const ink = useInkStore()
+/** The page on the canvas and its drawn size: what the ink is laid over.
+ *  Set when the canvas is painted, so the ink never sits on the last page. */
+const drawnPage = ref<{ page: number; width: number; height: number } | null>(null)
 
 let loadingTask: PDFDocumentLoadingTask | null = null
 let pdf: PDFDocumentProxy | null = null
@@ -92,6 +102,11 @@ async function renderPage(pageNumber: number): Promise<void> {
     context.setTransform(outputScale, 0, 0, outputScale, 0, 0)
 
     await page.render({ canvas, canvasContext: context, viewport }).promise
+    drawnPage.value = {
+      page: pageNumber,
+      width: Math.floor(viewport.width),
+      height: Math.floor(viewport.height),
+    }
 
     const textLayerDiv = textLayerRef.value
     textLayerDiv.replaceChildren()
@@ -259,6 +274,7 @@ function paintHighlights(): void {
     span.style.borderRadius = ''
     span.style.mixBlendMode = ''
     span.style.cursor = ''
+    span.style.borderBottom = ''
     delete span.dataset.hlId
   }
   paintedSpans.length = 0
@@ -275,6 +291,10 @@ function paintHighlights(): void {
     const range = locateInSegments(texts, item.text)
     if (!range) continue
     const wash = highlightWash(item.color ?? DEFAULT_HIGHLIGHT_HEX, dark ? 0.34 : 0.55)
+    // Something written on it: a dashed line in its own ink, deepened.
+    const underline = isAnnotated(item)
+      ? `1.5px dashed ${deepenInk(item.color ?? DEFAULT_HIGHLIGHT_HEX, dark ? 0.1 : 0.5)}`
+      : ''
     const fresh =
       Date.now() - item.createdAt < 4000 &&
       !settledMarks.has(item.id) &&
@@ -286,6 +306,7 @@ function paintHighlights(): void {
       span.style.background = wash
       span.style.borderRadius = '2px'
       span.style.cursor = 'pointer'
+      span.style.borderBottom = underline
       span.dataset.hlId = item.id
       if (dark) span.style.mixBlendMode = 'screen'
       paintedSpans.push(span)
@@ -462,6 +483,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="pdf-reader">
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <InkToolbar
+      v-if="bookId && drawnPage && ink.drawing"
+      :where="{ bookId, page: drawnPage.page }"
+    />
     <div
       ref="pageContainerRef"
       class="page-container"
@@ -479,6 +504,13 @@ onBeforeUnmount(() => {
         data-testid="pdf-text-layer"
         @click="onLayerClick"
       ></div>
+      <InkLayer
+        v-if="bookId && drawnPage"
+        :where="{ bookId, page: drawnPage.page }"
+        :width="drawnPage.width"
+        :height="drawnPage.height"
+        :dark="pageTheme === 'dark'"
+      />
     </div>
     <div v-if="pageCount > 0" class="controls">
       <PagerButton
@@ -516,6 +548,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .pdf-reader {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;

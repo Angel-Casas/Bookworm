@@ -43,6 +43,8 @@ import QuizRunner from '@/components/chat/QuizRunner.vue'
 import type { CitationSource } from '@/lib/citation'
 import type { BookMeta } from '@/lib/types'
 import { useAnnotationsStore } from '@/stores/annotations'
+import { formatReaderNotes, notesInScope, type NotesBlock } from '@/lib/readerNotes'
+import { estimateTokens } from '@/lib/tokens'
 import { useChatStore } from '@/stores/chat'
 import { useSpendStore } from '@/stores/spend'
 import { useChatScope, type ContextChoice } from '@/composables/useChatScope'
@@ -76,6 +78,9 @@ const props = defineProps<{
   placeLabel?: string
   /** When this book was open before this visit (ms), for "Where was I?". */
   previousVisitAt?: number | null
+  /** How far the reader has read, as a mark's position: the reader's own
+   *  annotations past it stay out of a spoiler-safe question (ADR-056). */
+  notesUpTo?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -276,6 +281,10 @@ const {
   chosenSections,
   estimateFor,
 } = useChatScope({
+  extraReferenceTokens: (choice) => {
+    const block = notesFor(choice)
+    return block.count > 0 ? estimateTokens(block.text) : 0
+  },
   book: () => props.book,
   blob: () => props.blob,
   selection: () => props.selection,
@@ -286,6 +295,35 @@ const {
   model: effectiveModel,
   choice: contextChoice,
   open,
+})
+
+/* ————— the reader's annotations, sent with a question (ADR-056) ————— */
+
+const NO_NOTES: NotesBlock = { text: '', count: 0, dropped: 0 }
+
+/** The annotations a question with this scope may carry — those already read,
+ *  or all of them when the whole book is open. */
+function notesInReach(choice: ContextChoice) {
+  const upTo = choice === 'whole-book' ? null : (props.notesUpTo ?? '')
+  // Not knowing where the reader is is not permission to send everything.
+  if (upTo === '') return []
+  return notesInScope(annotations.annotationsFor(props.book.id), props.book.format, upTo)
+}
+
+function notesFor(choice: ContextChoice): NotesBlock {
+  if (!settings.notesToAssistant) return NO_NOTES
+  const notes = notesInReach(choice)
+  return notes.length > 0 ? formatReaderNotes(notes, props.book.format) : NO_NOTES
+}
+
+/** How many there are to send with the scope in the menu: the switch shows only then. */
+const notesCount = computed(() => notesInReach(contextChoice.value).length)
+
+const withNotes = computed({
+  get: () => settings.notesToAssistant,
+  set: (value: boolean) => {
+    settings.notesToAssistant = value
+  },
 })
 
 /** Said when earlier exchanges stay behind, so a follow-up about them is not a surprise. */
@@ -387,8 +425,16 @@ async function submit(options: SubmitOptions = {}): Promise<void> {
     {
       ...(options.openingId ? { openingId: options.openingId } : {}),
       historyBudgetTokens: historyBudget(contextBudget()),
+      ...readerNotesOption(scope),
     },
   )
+}
+
+function readerNotesOption(scope: ContextChoice): { readerNotes?: string; notesLabel?: string } {
+  const block = notesFor(scope)
+  return block.count > 0
+    ? { readerNotes: block.text, notesLabel: t('chat.notesChip', { count: block.count }) }
+    : {}
 }
 
 /* ————————————————— the limit on one question (lib/spendCap) ————————————————— */
@@ -1009,6 +1055,8 @@ defineExpose({ openPanel, returnRecap, awayFor, recapPrice, askRecap })
           v-model:question="question"
           v-model:context-choice="contextChoice"
           v-model:book-model-choice="bookModelChoice"
+          v-model:with-notes="withNotes"
+          :notes-count="notesCount"
           :selection="selection"
           :scope-options="scopeOptions"
           :over-budget="estimate.overBudget"

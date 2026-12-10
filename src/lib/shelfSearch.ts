@@ -159,6 +159,25 @@ export function searchShelfMeta(
       )
       continue
     }
+    // Then what the reader wrote on it.
+    const comment = mark.comment ?? ''
+    const inComment = comment.toLowerCase().indexOf(needle)
+    if (inComment !== -1) {
+      markHits.push(
+        hitFrom(
+          'mark',
+          `mark:${mark.id}`,
+          book,
+          mark.label,
+          comment,
+          inComment,
+          needle.length,
+          mark.position,
+          mark.type,
+        ),
+      )
+      continue
+    }
     const inLabel = mark.label.toLowerCase().indexOf(needle)
     if (inLabel !== -1) {
       markHits.push(

@@ -4,6 +4,7 @@
  * `files` (large blobs, loaded only when a book is opened). See ADR-006.
  */
 import type { Flashcard } from '@/lib/cards'
+import type { InkPage } from '@/lib/ink'
 import type { QuizRecord } from '@/lib/quizHistory'
 import type { BookCast } from '@/lib/cast'
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
@@ -118,10 +119,12 @@ interface BookwormSchema extends DBSchema {
   quizzes: { key: string; value: QuizRecord; indexes: { 'by-book': string } }
   /** Flashcards kept, per book, each on its schedule (lib/cards, lib/srs). */
   cards: { key: string; value: Flashcard; indexes: { 'by-book': string } }
+  /** Handwriting, one record per page drawn on (lib/ink, ADR-054). */
+  ink: { key: string; value: InkPage; indexes: { 'by-book': string } }
 }
 
 const DB_NAME = 'bookworm'
-const DB_VERSION = 10
+const DB_VERSION = 11
 
 let dbPromise: Promise<IDBPDatabase<BookwormSchema>> | null = null
 
@@ -227,6 +230,10 @@ function applySchema(db: IDBPDatabase<BookwormSchema>): void {
     const cardStore = db.createObjectStore('cards', { keyPath: 'id' })
     cardStore.createIndex('by-book', 'bookId')
   }
+  if (!db.objectStoreNames.contains('ink')) {
+    const inkStore = db.createObjectStore('ink', { keyPath: 'id' })
+    inkStore.createIndex('by-book', 'bookId')
+  }
 }
 
 const REQUIRED_STORES = [
@@ -242,6 +249,7 @@ const REQUIRED_STORES = [
   'cast',
   'quizzes',
   'cards',
+  'ink',
 ] as const
 
 function isVersionError(error: unknown): boolean {
@@ -327,6 +335,7 @@ export async function deleteBook(id: string): Promise<void> {
       'cast',
       'quizzes',
       'cards',
+      'ink',
     ],
     'readwrite',
   )
@@ -334,6 +343,7 @@ export async function deleteBook(id: string): Promise<void> {
   const annotationIds = await annotationIndex.getAllKeys(id)
   const quizIds = await tx.objectStore('quizzes').index('by-book').getAllKeys(id)
   const cardIds = await tx.objectStore('cards').index('by-book').getAllKeys(id)
+  const inkIds = await tx.objectStore('ink').index('by-book').getAllKeys(id)
   await Promise.all([
     tx.objectStore('books').delete(id),
     tx.objectStore('files').delete(id),
@@ -345,6 +355,7 @@ export async function deleteBook(id: string): Promise<void> {
     ...annotationIds.map((key) => tx.objectStore('annotations').delete(key)),
     ...quizIds.map((key) => tx.objectStore('quizzes').delete(key)),
     ...cardIds.map((key) => tx.objectStore('cards').delete(key)),
+    ...inkIds.map((key) => tx.objectStore('ink').delete(key)),
     tx.done,
   ])
   // Spend records are intentionally kept (ADR-012).
@@ -507,4 +518,29 @@ export async function putCards(cards: readonly Flashcard[]): Promise<void> {
 export async function deleteCard(id: string): Promise<void> {
   const db = await getDB()
   await db.delete('cards', id)
+}
+
+/* ————— handwriting (lib/ink) ————— */
+
+export async function listInk(): Promise<InkPage[]> {
+  const db = await getDB()
+  return db.getAll('ink')
+}
+
+export async function listInkForBook(bookId: string): Promise<InkPage[]> {
+  const db = await getDB()
+  return db.getAllFromIndex('ink', 'by-book', bookId)
+}
+
+/** A page with nothing left on it is not kept. */
+export async function putInkPage(page: InkPage): Promise<void> {
+  const db = await getDB()
+  if (page.strokes.length === 0) await db.delete('ink', page.id)
+  else await db.put('ink', page)
+}
+
+export async function putInkPages(pages: readonly InkPage[]): Promise<void> {
+  const db = await getDB()
+  const tx = db.transaction('ink', 'readwrite')
+  await Promise.all([...pages.map((page) => tx.store.put(page)), tx.done])
 }

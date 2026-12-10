@@ -44,6 +44,10 @@ export interface SendOptions {
   /** How many tokens the earlier conversation may take (lib/history). Without
    *  it the whole conversation is sent. */
   historyBudgetTokens?: number
+  /** The reader's annotations, as a <reader-notes> block (lib/readerNotes). */
+  readerNotes?: string
+  /** What the transcript calls them, beside the book's references. */
+  notesLabel?: string
 }
 
 export const useChatStore = defineStore('chat', () => {
@@ -172,6 +176,7 @@ export const useChatStore = defineStore('chat', () => {
       references,
       answerIn,
       settings.explainStyle,
+      options.readerNotes ?? null,
     )
     const sentTexts = outgoing.map((message) => message.content)
 
@@ -182,7 +187,10 @@ export const useChatStore = defineStore('chat', () => {
         {
           role: 'user',
           content: question,
-          referenceLabels: references.map((reference) => reference.label),
+          referenceLabels: [
+            ...references.map((reference) => reference.label),
+            ...(options.readerNotes && options.notesLabel ? [options.notesLabel] : []),
+          ],
           sources: references.flatMap((reference) =>
             reference.position ? [{ label: reference.label, position: reference.position }] : [],
           ),

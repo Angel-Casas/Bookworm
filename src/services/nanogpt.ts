@@ -28,6 +28,9 @@ export interface NanoModel {
   /** USD per million tokens. */
   promptPrice: number | null
   completionPrice: number | null
+  /** The model reads images (`capabilities.vision`); null where the list did
+   *  not say (ADR-056). */
+  vision?: boolean | null
 }
 
 interface RawModel {
@@ -35,6 +38,17 @@ interface RawModel {
   name?: unknown
   context_length?: unknown
   pricing?: { prompt?: unknown; completion?: unknown }
+  capabilities?: { vision?: unknown }
+}
+
+/** A part of a message: words, or an image (a data: URL — PNG, JPEG or WebP). */
+export type ContentPart =
+  { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+
+/** A message as sent: a chat message, or one carrying an image too. */
+export interface OutgoingMessage {
+  role: ChatMessage['role']
+  content: string | ContentPart[]
 }
 
 const OFFLINE_MESSAGE = 'Could not reach NanoGPT. Check your internet connection and try again.'
@@ -69,6 +83,7 @@ export async function listModels(): Promise<NanoModel[]> {
       promptPrice: !varies && typeof raw.pricing?.prompt === 'number' ? raw.pricing.prompt : null,
       completionPrice:
         !varies && typeof raw.pricing?.completion === 'number' ? raw.pricing.completion : null,
+      vision: typeof raw.capabilities?.vision === 'boolean' ? raw.capabilities.vision : null,
     })
   }
   return models
@@ -83,7 +98,7 @@ export interface ChatUsage {
 export interface StreamChatOptions {
   apiKey: string
   model: string
-  messages: ChatMessage[]
+  messages: readonly OutgoingMessage[]
   onDelta: (text: string) => void
   signal?: AbortSignal
   /**

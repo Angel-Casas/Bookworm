@@ -106,6 +106,54 @@ describe('buildMarksMarkdown', () => {
     expect(md).not.toMatch(/^# Not a heading/m)
   })
 
+  it('puts what the reader wrote under the passage it is about', () => {
+    const md = buildMarksMarkdown(
+      EPUB,
+      [
+        mark({
+          type: 'highlight',
+          position: 'epubcfi(/6/4!/4/8)',
+          text: 'the sheer volume of words',
+          comment: 'Too many words?\n\nCompare chapter 2.',
+        }),
+      ],
+      AT,
+    )
+    expect(md).toContain('> the sheer volume of words\n\nToo many words?\n\nCompare chapter 2.\n')
+  })
+
+  it('writes out an annotation as itself, at its place', () => {
+    const pdf = { title: 'A PDF', author: null, format: 'pdf' as const }
+    const md = buildMarksMarkdown(
+      pdf,
+      [mark({ type: 'annotation', position: '7', label: 'Page 7', comment: 'Re-read this.' })],
+      AT,
+    )
+    expect(md).toContain('**Annotation** · Page 7\n\nRe-read this.\n')
+  })
+
+  it('carries a drawing as an image of its own', () => {
+    const md = buildMarksMarkdown(
+      EPUB,
+      [
+        mark({
+          id: 'a1',
+          type: 'annotation',
+          position: 'epubcfi(/6/2!/4/2)',
+          label: 'Section 1',
+          sketch: true,
+        }),
+      ],
+      AT,
+      'en',
+      ENGLISH_MARKS,
+      { a1: 'data:image/svg+xml;base64,AAAA' },
+    )
+    expect(md).toContain(
+      '**Annotation** · Section 1\n\n![Drawing](data:image/svg+xml;base64,AAAA)\n',
+    )
+  })
+
   it('is a real file even when the reader marked nothing', () => {
     const md = buildMarksMarkdown(EPUB, [], AT)
     expect(md).toContain('# The Long Test Book')

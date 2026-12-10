@@ -23,7 +23,13 @@ import { useUiStore } from '@/stores/ui'
 import ReturnCard from '@/components/reader/ReturnCard.vue'
 import EpubReader from '@/components/reader/EpubReader.vue'
 import PdfReader from '@/components/reader/PdfReader.vue'
-import AnnotationsPanel from '@/components/reader/AnnotationsPanel.vue'
+import AnnotationsPanel, { type AnnotationFilter } from '@/components/reader/AnnotationsPanel.vue'
+import AnnotationSheet from '@/components/reader/AnnotationSheet.vue'
+import IconAnnotate from '@/components/icons/IconAnnotate.vue'
+import IconPen from '@/components/icons/IconPen.vue'
+import { useInkStore } from '@/stores/ink'
+import { sketchDataUrl } from '@/lib/ink'
+import { useAnnotating } from '@/composables/useAnnotating'
 import WordLookup from '@/components/reader/WordLookup.vue'
 import PageRail from '@/components/reader/PageRail.vue'
 import PageDogEar from '@/components/reader/PageDogEar.vue'
@@ -81,6 +87,7 @@ const spend = useSpendStore()
 const tour = useTourStore()
 const ui = useUiStore()
 const annotations = useAnnotationsStore()
+const ink = useInkStore()
 const lookup = useLookupStore()
 const { t } = useI18n()
 const book = ref<BookMeta | null>(null)
@@ -100,13 +107,20 @@ const currentSectionIndex = ref(0)
  * are ONE piece of state rather than two booleans to keep in step: opening
  * either closes the other, and nothing can stack them into an unreadable pile.
  */
-type SidePanel = 'annotations' | 'search' | 'lookup'
+type SidePanel = 'annotations' | 'search' | 'lookup' | 'annotate'
 const sidePanel = ref<SidePanel | null>(null)
 
+/** The marks panel's tab when it comes back from the annotation sheet; a
+ *  panel the reader opens themselves starts where it always does. */
+const panelStartOn = ref<AnnotationFilter | null>(null)
+
 function toggleSidePanel(which: SidePanel): void {
+  panelStartOn.value = null
   // The slot holds one panel; a gloss displaced by Bookmarks or Search is
   // over, and its request with it.
   if (sidePanel.value === 'lookup' && which !== 'lookup') lookup.close()
+  // Likewise a half-written annotation put away by another panel is let go.
+  if (sidePanel.value === 'annotate' && which !== 'annotate') annotating.reset()
   sidePanel.value = sidePanel.value === which ? null : which
 }
 const typeMenuRef = ref<{ open: boolean; close: () => void } | null>(null)
@@ -381,12 +395,22 @@ function closeLookup(): void {
  */
 function saveMarks(): void {
   if (!book.value) return
+  const marks = annotations.annotationsFor(book.value.id)
+  const bookId = book.value.id
+  // Drawings on annotations go in as images (ADR-055).
+  const sketches: Record<string, string> = {}
+  for (const mark of marks) {
+    if (!mark.sketch) continue
+    const strokes = ink.strokesFor({ bookId, card: mark.id })
+    if (strokes.length > 0) sketches[mark.id] = sketchDataUrl(strokes)
+  }
   const markdown = buildMarksMarkdown(
     { title: book.value.title, author: book.value.author, format: book.value.format },
-    annotations.annotationsFor(book.value.id),
+    marks,
     Date.now(),
     language.code,
     marksWordsIn(language.code),
+    sketches,
   )
   void saveFile(
     new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
@@ -579,6 +603,15 @@ function onPageMetrics(current: number, total: number): void {
 /** CFI span currently on screen (EPUB only), refreshed on every relocation. */
 const visibleRange = ref<{ start: string; end: string } | null>(null)
 
+/** How far the reader has read, as a mark's position: the end of the page on
+ *  screen in an EPUB, the page itself in a PDF. Annotations past it stay out
+ *  of a spoiler-safe question to the assistant (ADR-056). */
+const notesUpTo = computed<string | null>(() => {
+  if (!book.value) return null
+  if (book.value.format === 'epub') return visibleRange.value?.end ?? null
+  return currentPosition.value ?? book.value.position ?? null
+})
+
 function onRangeChange(start: string, end: string): void {
   visibleRange.value = { start, end }
 }
@@ -591,21 +624,23 @@ function onRangeChange(start: string, end: string): void {
  * matching loses the mark for good. Ask instead whether the mark falls
  * within the visible span. PDF pages are fixed, so a page number is exact.
  */
-const currentBookmark = computed(() => {
+function markOnPage(type: 'bookmark' | 'annotation'): Annotation | null {
   const current = book.value
   if (!current) return null
-  const bookmarks = annotations
-    .annotationsFor(current.id)
-    .filter((item) => item.type === 'bookmark')
-  if (bookmarks.length === 0) return null
+  const marks = annotations.annotationsFor(current.id).filter((item) => item.type === type)
+  if (marks.length === 0) return null
 
   const range = visibleRange.value
   if (current.format === 'epub' && range) {
-    return bookmarks.find((item) => cfiWithinRange(item.position, range.start, range.end)) ?? null
+    return marks.find((item) => cfiWithinRange(item.position, range.start, range.end)) ?? null
   }
   const position = currentPosition.value ?? current.position ?? null
-  return position === null ? null : (bookmarks.find((item) => item.position === position) ?? null)
-})
+  return position === null ? null : (marks.find((item) => item.position === position) ?? null)
+}
+
+const currentBookmark = computed(() => markOnPage('bookmark'))
+/** The page's own annotation, found the same way as its bookmark. */
+const currentPageAnnotation = computed(() => markOnPage('annotation'))
 
 /**
  * Why the fold is going away. Un-drawing the mark is the answer to the reader
@@ -716,6 +751,59 @@ async function removeEditingHl(): Promise<void> {
   editingHl.value = null
 }
 
+/** Writing in the book: the sheet in the side slot (composables/useAnnotating). */
+const annotating = useAnnotating({
+  bookId: () => book.value?.id ?? null,
+  show: () => {
+    if (sidePanel.value === 'lookup') lookup.close()
+    sidePanel.value = 'annotate'
+  },
+  hide: (returnTo) => {
+    sidePanel.value = returnTo
+  },
+  placeOf: (position) =>
+    book.value?.format === 'pdf' ? t('reader.pageLabel', { n: position }) : '',
+  afterPassage: () => {
+    lastSelection.value = null
+    window.getSelection()?.removeAllRanges()
+  },
+})
+
+/** The passage just chosen: write about it (and so highlight it, in the standing ink). */
+function annotatePassage(): void {
+  const text = lastSelection.value
+  const position = selectionPosition.value ?? currentPosition.value
+  if (!text || position === null) return
+  annotating.start({ kind: 'passage', text, position, color: ui.inkHex })
+  dropInk()
+}
+
+/** The highlight the editor is open on: write on it, or reread what was written. */
+function annotateEditingHl(): void {
+  if (!editingHl.value) return
+  const id = editingHl.value.id
+  editingHl.value = null
+  annotating.start({ kind: 'mark', id })
+}
+
+/** This page, no passage chosen: its annotation, or a new one. */
+function annotatePage(): void {
+  const existing = currentPageAnnotation.value
+  if (existing) {
+    annotating.start({ kind: 'mark', id: existing.id })
+    return
+  }
+  const position = effectivePosition()
+  if (position === null) return
+  annotating.start({ kind: 'page', position, label: positionLabel() })
+}
+
+const editingAnnotated = computed(() =>
+  editingHl.value
+    ? Boolean(bookHighlights.value.find((item) => item.id === editingHl.value?.id)?.comment)
+    : false,
+)
+
 function onDocumentClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
   // The click/mouseup that OPENED a popover also reaches the document; don't
@@ -740,13 +828,17 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     return
   }
   // Esc peels back one layer at a time: popovers first, then focus mode.
-  if (showReturnCard.value) {
+  if (ink.drawing) {
+    ink.stopDrawing()
+  } else if (showReturnCard.value) {
     returnDismissed.value = true
   } else if (typeMenuRef.value?.open) {
     typeMenuRef.value.close()
   } else if (editingHl.value || inkShowing.value) {
     editingHl.value = null
     dropInk()
+  } else if (sidePanel.value === 'annotate') {
+    annotating.cancel()
   } else if (sidePanel.value === 'lookup') {
     closeLookup()
   } else if (ui.focusMode) {
@@ -906,6 +998,8 @@ document.addEventListener('keydown', onDocumentKeydown)
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocumentClick)
   document.removeEventListener('keydown', onDocumentKeydown)
+  // Drawing is a mode of this page; the next book opens for reading.
+  ink.stopDrawing()
   // Leaving the reader always restores the chrome.
   ui.exitFocus()
   phoneMedia?.removeEventListener('change', onPhoneChange)
@@ -1039,6 +1133,41 @@ onBeforeUnmount(() => {
               ui.pageTheme === 'dark' ? t('reader.pageLight') : t('reader.pageDark')
             }}</span>
           </button>
+          <!-- Draw on the page (ADR-054). PDF only: an EPUB's page re-flows,
+               so there is no fixed place on it for a stroke to stay. -->
+          <button
+            v-if="book.format === 'pdf'"
+            type="button"
+            class="page-theme-btn"
+            data-testid="draw-toggle"
+            :aria-pressed="ink.drawing"
+            :aria-label="ink.drawing ? t('reader.drawStop') : t('reader.draw')"
+            :title="ink.drawing ? t('reader.drawStop') : t('reader.draw')"
+            @click="ink.drawing ? ink.stopDrawing() : ink.startDrawing()"
+          >
+            <IconPen class="ctl-fixed" aria-hidden="true" />
+            <span v-if="narrowRow" class="more-label">{{
+              ink.drawing ? t('reader.drawStop') : t('reader.draw')
+            }}</span>
+          </button>
+          <!-- Write on this page, no passage chosen. One per place, like the
+               bookmark: when the page has one, this rereads it. -->
+          <button
+            type="button"
+            class="page-theme-btn"
+            data-testid="annotate-page"
+            :aria-pressed="currentPageAnnotation !== null"
+            :aria-label="
+              currentPageAnnotation ? t('reader.pageAnnotation') : t('reader.annotatePage')
+            "
+            :title="currentPageAnnotation ? t('reader.pageAnnotation') : t('reader.annotatePage')"
+            @click="annotatePage"
+          >
+            <IconAnnotate class="ctl-fixed" aria-hidden="true" />
+            <span v-if="narrowRow" class="more-label">{{
+              currentPageAnnotation ? t('reader.pageAnnotation') : t('reader.annotatePage')
+            }}</span>
+          </button>
         </div>
         <!-- Two things to do with a word you have just chosen, side by side:
              ask what it means, or mark it. The gloss is offered only for a
@@ -1079,6 +1208,20 @@ onBeforeUnmount(() => {
             :load-details="citeDetails"
             :save-details="saveCiteDetails"
           />
+        </Transition>
+        <!-- Or written about: highlighted in the standing ink, with a note. -->
+        <Transition name="pop-fade">
+          <button
+            v-if="inkPending && lastSelection"
+            type="button"
+            class="page-theme-btn"
+            data-testid="annotate-passage"
+            :aria-label="t('reader.annotatePassage')"
+            :title="t('reader.annotatePassage')"
+            @click="annotatePassage"
+          >
+            <IconAnnotate class="ctl-fixed" aria-hidden="true" />
+          </button>
         </Transition>
         <!-- The ink: one well in the colour last used, which OPENS SIDEWAYS
              into the whole palette when a passage is waiting or the reader
@@ -1202,6 +1345,7 @@ onBeforeUnmount(() => {
             :initial-position="openAt ?? book.position ?? null"
             :highlights="bookHighlights"
             :page-theme="ui.pageTheme"
+            :book-id="book.id"
             @position-change="onPositionChange"
             @turned="onTurned"
             @selection="onSelection"
@@ -1282,8 +1426,29 @@ onBeforeUnmount(() => {
                 @jump="onJumpTo"
                 @ask="onAskAbout"
                 @replay="onReplayQuiz"
+                :start-on="panelStartOn"
+                @annotate="
+                  (id, from) => {
+                    panelStartOn = from
+                    annotating.start({ kind: 'mark', id }, 'annotations')
+                  }
+                "
                 @save="saveMarks"
                 @close="sidePanel = null"
+              />
+              <AnnotationSheet
+                v-else-if="sidePanel === 'annotate' && annotating.sheet.value"
+                :key="annotating.sheet.value.key"
+                :quote="annotating.sheet.value.quote"
+                :place="annotating.sheet.value.place"
+                :initial="annotating.sheet.value.initial"
+                :can-delete="annotating.sheet.value.canDelete"
+                :where="annotating.sheet.value.where"
+                :start-drawing="annotating.sheet.value.startDrawing"
+                :book-model-id="book.modelId ?? null"
+                @save="annotating.save"
+                @remove="annotating.remove"
+                @close="annotating.cancel"
               />
             </Transition>
           </div>
@@ -1314,6 +1479,17 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="hl-editor-x"
+              :class="{ current: editingAnnotated }"
+              data-testid="hl-editor-annotate"
+              :aria-label="t('reader.annotateHighlight')"
+              :title="t('reader.annotateHighlight')"
+              @click="annotateEditingHl"
+            >
+              <IconAnnotate class="hl-editor-x-icon" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="hl-editor-x"
               data-testid="hl-editor-remove"
               :aria-label="t('reader.removeHighlight')"
               :title="t('reader.removeHighlight')"
@@ -1333,6 +1509,7 @@ onBeforeUnmount(() => {
           :selection="lastSelection"
           :place-label="placeLabel"
           :previous-visit-at="previousVisitAt"
+          :notes-up-to="notesUpTo"
           @model-change="onModelChange"
           @jump="onJumpTo"
           @clear-selection="lastSelection = null"

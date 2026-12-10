@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_HIGHLIGHT_HEX,
+  deepenInk,
   HIGHLIGHT_COLORS,
   highlightWash,
   locateInSegments,
@@ -52,5 +53,17 @@ describe('locateInSegments', () => {
   it('returns null when the text is absent or empty', () => {
     expect(locateInSegments(['abc', 'def'], 'xyz')).toBeNull()
     expect(locateInSegments(['abc'], '   ')).toBeNull()
+  })
+})
+
+describe('deepenInk', () => {
+  it('keeps the hue and takes it toward black', () => {
+    expect(deepenInk('#f2dd88', 0.5)).toBe('#796f44')
+    expect(deepenInk('#ffffff', 0)).toBe('#ffffff')
+    expect(deepenInk('#ffffff', 1)).toBe('#000000')
+  })
+
+  it('falls back to butter for a colour it cannot read', () => {
+    expect(deepenInk('nonsense', 0.5)).toBe(deepenInk('#f2dd88', 0.5))
   })
 })

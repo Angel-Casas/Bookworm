@@ -25,11 +25,14 @@ const props = defineProps<{
   armed: string | null
   sendLabel: string
   typedOn: 'keyboard' | 'touch'
+  /** The reader's annotations within reach of this scope (ADR-056). */
+  notesCount: number
 }>()
 
 const question = defineModel<string>('question', { required: true })
 const contextChoice = defineModel<ContextChoice>('contextChoice', { required: true })
 const bookModelChoice = defineModel<string>('bookModelChoice', { required: true })
+const withNotes = defineModel<boolean>('withNotes', { required: true })
 
 const emit = defineEmits<{
   submit: []
@@ -134,6 +137,12 @@ function pickScope(value: string): void {
           @update:model-value="pickScope"
         />
       </div>
+      <!-- The reader's own annotations, sent with the question when asked for:
+           shown only when there are some within this scope's reach. -->
+      <label v-if="notesCount > 0" class="control notes-control">
+        <input v-model="withNotes" type="checkbox" data-testid="chat-with-notes" />
+        <span>{{ t('chat.withNotes', { count: notesCount }) }}</span>
+      </label>
       <span
         v-if="!folded"
         class="estimate"
@@ -194,6 +203,17 @@ function pickScope(value: string): void {
 </template>
 
 <style scoped>
+.notes-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.notes-control input {
+  accent-color: var(--gold);
+}
 /* ————— the composer ————— */
 /* Over the reader's limit, pressed once: the price is the question now. */
 .send.armed {

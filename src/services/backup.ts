@@ -10,6 +10,7 @@
 import { castsToRestore } from '@/lib/cast'
 import { recordsToRestore } from '@/lib/quizHistory'
 import { cardsToRestore } from '@/lib/cards'
+import { inkToRestore } from '@/lib/ink'
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
 import { buildManifest, validateManifest, type BackupManifest } from '@/lib/backup'
 import { planRestore, type RestorePlan } from '@/lib/restorePlan'
@@ -41,6 +42,8 @@ import {
   listQuizRecords,
   listCards,
   putCards,
+  listInk,
+  putInkPages,
   putQuizRecord,
   listChatConversations,
   listReadingStats,
@@ -108,7 +111,7 @@ async function blobEntry(name: string, blob: Blob): Promise<Pending> {
 }
 
 export async function exportLibrary(): Promise<Blob> {
-  const [books, annotations, chats, spend, stats, shelves, spines, casts, quizzes, cards] =
+  const [books, annotations, chats, spend, stats, shelves, spines, casts, quizzes, cards, ink] =
     await Promise.all([
       listBooks(),
       listAnnotations(),
@@ -120,6 +123,7 @@ export async function exportLibrary(): Promise<Blob> {
       listBookCasts(),
       listQuizRecords(),
       listCards(),
+      listInk(),
     ])
   const exportedAt = Date.now()
   const manifest = buildManifest(
@@ -133,6 +137,7 @@ export async function exportLibrary(): Promise<Blob> {
     casts,
     quizzes,
     cards,
+    ink,
   )
 
   // The manifest first: older versions of the app read the archive that way too.
@@ -321,6 +326,11 @@ export async function applyRestore(
     shelved.has(card.bookId),
   )
   if (restoredCards.length > 0) await putCards(restoredCards)
+  // Handwriting: page by page, the one drawn on last wins (lib/ink).
+  const restoredInk = inkToRestore(manifest.ink ?? [], await listInk()).filter((page) =>
+    shelved.has(page.bookId),
+  )
+  if (restoredInk.length > 0) await putInkPages(restoredInk)
   // Shelves are merged, not replaced: a backup restored onto a shelf that has
   // its own topics keeps both, the reader's current ones first.
   if (manifest.shelves && manifest.shelves.length > 0) {

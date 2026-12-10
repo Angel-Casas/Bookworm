@@ -37,6 +37,9 @@ export interface ChatScopeOptions {
   choice: Ref<ContextChoice>
   /** The book's text is fetched as soon as the panel is open: pricing needs it. */
   open: ComputedRef<boolean>
+  /** Tokens sent alongside the book with this scope — the reader's
+   *  annotations (lib/readerNotes) — so the price says what is sent. */
+  extraReferenceTokens?: (choice: ContextChoice) => number
 }
 
 export interface ChatScope {
@@ -179,6 +182,8 @@ export function useChatScope(options: ChatScopeOptions): ChatScope {
     const referenceTokens: number[] = []
     const selection = options.selection()
     if (selection) referenceTokens.push(estimateTokens(selection))
+    const extra = options.extraReferenceTokens?.(choice) ?? 0
+    if (extra > 0) referenceTokens.push(extra)
     for (const section of chosenSections(choice)) {
       referenceTokens.push(
         section.partial

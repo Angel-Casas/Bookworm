@@ -57,6 +57,8 @@ export function marksWordsIn(code: string): MarksWords {
     bookmark: translateIn(code, 'marks.bookmark'),
     highlight: translateIn(code, 'marks.highlight'),
     note: translateIn(code, 'marks.note'),
+    annotation: translateIn(code, 'marks.annotation'),
+    sketch: translateIn(code, 'marks.sketch'),
     marks: {
       one: translateIn(code, 'marks.countOne'),
       other: translateIn(code, 'marks.countOther'),

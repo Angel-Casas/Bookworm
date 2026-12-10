@@ -11,12 +11,16 @@ import IconClose from '@/components/icons/IconClose.vue'
 import IconLamp from '@/components/icons/IconLamp.vue'
 import IconNote from '@/components/icons/IconNote.vue'
 import IconQuill from '@/components/icons/IconQuill.vue'
+import IconAnnotate from '@/components/icons/IconAnnotate.vue'
+import InkThumb from '@/components/reader/InkThumb.vue'
+import { useInkStore } from '@/stores/ink'
+import { cleanComment, isAnnotated } from '@/lib/annotate'
 import IconFairCopy from '@/components/icons/IconFairCopy.vue'
 import { useI18n } from '@/i18n'
 import CiteMenu from '@/components/reader/CiteMenu.vue'
 import type { Citation, CitationDetails, CitationStyle } from '@/lib/cite'
 
-type AnnotationFilter = 'all' | 'bookmark' | 'highlight' | 'note' | 'people'
+export type AnnotationFilter = 'all' | 'bookmark' | 'highlight' | 'annotation' | 'note' | 'people'
 
 const props = defineProps<{
   bookId: string
@@ -29,21 +33,29 @@ const props = defineProps<{
   cite?: (style: CitationStyle, text: string, position: string) => Promise<Citation | null>
   citeDetails?: () => Promise<CitationDetails>
   saveCiteDetails?: (details: CitationDetails) => Promise<void>
+  /** The tab to open on: the one the reader left for the annotation sheet,
+   *  so coming back from writing lands where they were. */
+  startOn?: AnnotationFilter | null
 }>()
 const emit = defineEmits<{
   jump: [position: string]
   ask: [text: string, position: string]
   /** A kept quiz, to be played again in the assistant panel. */
   replay: [quiz: KeptQuiz]
+  /** Write, or rewrite, what the reader wrote on a highlight or annotation —
+   *  and which tab to come back to. */
+  annotate: [id: string, from: AnnotationFilter]
   save: []
   close: []
 }>()
 
 const annotations = useAnnotationsStore()
+// Drawings on annotations are shown here as thumbnails (ADR-055).
+void useInkStore().load(props.bookId)
 const { t } = useI18n()
 // Bookmarks first: the panel opens from a button called Bookmarks, and losing
 // your place is the thing readers come back for. Highlights are one tap away.
-const filter = ref<AnnotationFilter>('bookmark')
+const filter = ref<AnnotationFilter>(props.startOn ?? 'bookmark')
 
 /** KaTeX, fetched once a kept answer has maths in it (services/maths). */
 const renderTex = shallowRef<TexRenderer | null>(mathsRenderer())
@@ -74,6 +86,19 @@ function playable(item: Annotation): KeptQuiz | null {
   return item.type === 'note' && item.quiz ? readKeptQuiz(item.quiz) : null
 }
 
+/** What the reader wrote on this mark, if anything. */
+function commentOf(item: Annotation): string | null {
+  return item.type === 'highlight' || item.type === 'annotation' ? cleanComment(item.comment) : null
+}
+
+/** The Annotations tab holds everything the reader WROTE: annotations, and
+ *  highlights that carry a comment. The other tabs go by kind. */
+function inTab(item: Annotation, tab: AnnotationFilter): boolean {
+  if (tab === 'all') return true
+  if (tab === 'annotation') return isAnnotated(item)
+  return item.type === tab
+}
+
 function toggleExpanded(id: string): void {
   const next = new Set(expanded.value)
   if (next.has(id)) next.delete(id)
@@ -87,7 +112,7 @@ const items = computed(() =>
   filter.value === 'people'
     ? []
     : sortAnnotationsByPosition(annotations.annotationsFor(props.bookId), props.format).filter(
-        (item) => filter.value === 'all' || item.type === filter.value,
+        (item) => inTab(item, filter.value),
       ),
 )
 
@@ -97,7 +122,7 @@ const total = computed(() => annotations.annotationsFor(props.bookId).length)
 /** How much is waiting on the OTHER tabs, when this one has nothing to show. */
 const elsewhere = computed(() => {
   if (filter.value === 'all') return 0
-  return annotations.annotationsFor(props.bookId).filter((item) => item.type !== filter.value)
+  return annotations.annotationsFor(props.bookId).filter((item) => !inTab(item, filter.value))
     .length
 })
 
@@ -134,12 +159,7 @@ async function onRemove(id: string): Promise<void> {
         <IconClose class="x-icon" aria-hidden="true" />
       </button>
     </header>
-    <div
-      class="filter-row"
-      :class="{ five: book && blob && format === 'epub' }"
-      role="group"
-      :aria-label="t('panel.filter')"
-    >
+    <div class="filter-row" role="group" :aria-label="t('panel.filter')">
       <button
         type="button"
         :class="{ active: filter === 'all' }"
@@ -163,6 +183,14 @@ async function onRemove(id: string): Promise<void> {
         @click="filter = 'highlight'"
       >
         {{ t('panel.highlights') }}
+      </button>
+      <button
+        type="button"
+        :class="{ active: filter === 'annotation' }"
+        data-testid="filter-annotations"
+        @click="filter = 'annotation'"
+      >
+        {{ t('panel.annotations') }}
       </button>
       <button
         type="button"
@@ -198,7 +226,9 @@ async function onRemove(id: string): Promise<void> {
             ? t('panel.emptyBookmarks')
             : filter === 'note'
               ? t('panel.emptyNotes')
-              : t('panel.emptyHighlights')
+              : filter === 'annotation'
+                ? t('panel.emptyAnnotations')
+                : t('panel.emptyHighlights')
       }}
       <!-- The panel opens on Bookmarks, so say when the other tab isn't
            empty — otherwise a reader who just saved a highlight is told
@@ -229,6 +259,11 @@ async function onRemove(id: string): Promise<void> {
               aria-hidden="true"
             />
             <IconNote v-else-if="item.type === 'note'" class="note-tag" aria-hidden="true" />
+            <IconAnnotate
+              v-else-if="item.type === 'annotation'"
+              class="annotate-tag"
+              aria-hidden="true"
+            />
             <IconLamp v-else class="lamp-tag" :lit="true" aria-hidden="true" />
             <span class="label">{{ item.label }}</span>
           </button>
@@ -251,7 +286,9 @@ async function onRemove(id: string): Promise<void> {
                 ? t('panel.removeBookmark')
                 : item.type === 'note'
                   ? t('panel.removeNote')
-                  : t('panel.removeHighlight')
+                  : item.type === 'annotation'
+                    ? t('panel.removeAnnotation')
+                    : t('panel.removeHighlight')
             "
             :title="t('panel.remove')"
             @click="onRemove(item.id)"
@@ -278,6 +315,27 @@ async function onRemove(id: string): Promise<void> {
           <div v-if="item.type === 'note'" class="note-text" v-html="noteHtml(item.text)"></div>
           <template v-else>{{ item.text }}</template>
         </blockquote>
+        <!-- What the reader wrote, under the book's words: kept as typed, line
+             breaks and all. Never markup — it is text, so it is escaped. -->
+        <!-- prettier-ignore -->
+        <p v-if="commentOf(item)" class="comment" data-testid="annotation-comment">{{ commentOf(item) }}</p>
+        <InkThumb v-if="item.sketch" :book-id="bookId" :card="item.id" />
+        <!-- Writing on a mark happens in the side slot, like everything else
+             the reader summons; the panel hands the mark over. On its own
+             line, under the words, so the mark's label keeps the row. -->
+        <button
+          v-if="item.type === 'highlight' || item.type === 'annotation'"
+          type="button"
+          class="annotate"
+          data-testid="annotate-mark"
+          @click="emit('annotate', item.id, filter)"
+        >
+          {{
+            commentOf(item) || item.sketch
+              ? t('panel.editAnnotation')
+              : t('panel.annotateHighlight')
+          }}
+        </button>
         <div v-if="item.text && expanded.has(item.id)" class="item-actions">
           <button type="button" @click="emit('ask', item.text, item.position)">
             {{ t('panel.askAbout') }}
@@ -316,6 +374,28 @@ async function onRemove(id: string): Promise<void> {
   align-self: center;
   color: var(--gold-mid);
 }
+/* An annotation is the reader's own pencil. */
+.annotate-tag {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  align-self: center;
+  color: var(--gold);
+}
+.comment {
+  margin: 0.3rem 0 0.15rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.annotate {
+  display: block;
+  margin-top: 0.3rem;
+  padding: 0.3em 0.7em;
+  font-size: 0.6rem;
+}
 /* Highlights are quills dipped in their own pastel. */
 .quill-tag {
   width: 17px;
@@ -345,21 +425,25 @@ header strong {
   height: 15px;
   display: block;
 }
-/* Four tabs across whatever width there is. They SHARE the row equally rather
-   than each asking for its own text plus padding — four buttons sized by their
-   words came to more than a phone is wide, and the panel had to be dragged
-   sideways to reach Notes. */
+/* Tabs SHARE their row equally rather than each asking for its own text plus
+   padding — buttons sized by their words came to more than a phone is wide,
+   and the panel had to be dragged sideways to reach Notes. */
 .filter-row {
-  display: flex;
+  /* Six tabs (Annotations joined, 2026-12-10) are more than one row of a
+     side panel holds at a readable size: they fall into even rows instead —
+     three and three (or three and two on a PDF) — never off the edge. */
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.3rem;
   margin-bottom: 0.5rem;
 }
 .filter-row button {
-  flex: 1 1 0;
   min-width: 0;
   padding-inline: 0.3em;
   text-align: center;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* Below this the words themselves are the width, so they give up the letter
    spacing before they give up being readable. */
@@ -370,12 +454,7 @@ header strong {
     padding-inline: 0.15em;
   }
 }
-/* Five tabs (People among them) need the narrow screen's tighter type everywhere. */
-.filter-row.five button {
-  font-size: 0.55rem;
-  letter-spacing: 0.06em;
-  padding-inline: 0.15em;
-}
+
 .filter-row .active {
   font-weight: 700;
   text-decoration: underline;
@@ -415,6 +494,11 @@ ul {
 }
 .label {
   color: var(--text);
+  /* A highlight's label is its opening words: two lines at most. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 /* Bookmarks are lamps everywhere: the panel tag is the reading lamp, lit. */
 .lamp-tag {

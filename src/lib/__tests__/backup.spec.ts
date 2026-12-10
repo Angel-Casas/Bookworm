@@ -73,3 +73,26 @@ describe('validateManifest', () => {
     expect(parsed.stats).toHaveLength(1)
   })
 })
+
+describe('handwriting in a backup', () => {
+  const page = {
+    id: 'b1#2',
+    bookId: 'b1',
+    page: 2,
+    updatedAt: 7,
+    strokes: [
+      { id: 's', color: '#2b2a28', width: 0.0045, points: [0.1, 0.2, 0.5], pressure: true },
+    ],
+  }
+
+  it('travels, and comes back as it went', () => {
+    const manifest = buildManifest([book], [], [], [], [], 42, [], [], [], [], [page])
+    expect(validateManifest(JSON.parse(JSON.stringify(manifest))).ink).toEqual([page])
+  })
+
+  it('is left out when there is none, and a damaged page is dropped', () => {
+    expect(buildManifest([book], [], [], [], [], 42)).not.toHaveProperty('ink')
+    const manifest = { ...buildManifest([book], [], [], [], [], 42), ink: [{ bookId: 'b1' }] }
+    expect(validateManifest(manifest)).not.toHaveProperty('ink')
+  })
+})

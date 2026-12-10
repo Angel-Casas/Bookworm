@@ -14,6 +14,7 @@
  * Pure. The download itself is three lines in the component that asks for it.
  */
 import { sortAnnotationsByPosition } from '@/lib/annotationSort'
+import { cleanComment } from '@/lib/annotate'
 import { formatCount, plural, type Locale } from '@/lib/format'
 import type { Annotation, BookFormat } from '@/lib/types'
 
@@ -23,6 +24,9 @@ export interface MarksWords {
   bookmark: string
   highlight: string
   note: string
+  annotation: string
+  /** The alt text of a drawing. */
+  sketch: string
   /** e.g. { one: 'mark', other: 'marks' } */
   marks: { other: string } & Partial<Record<Intl.LDMLPluralRule, string>>
   /** "Saved from Bookworm on 6 September 2026" — `{date}` is replaced. */
@@ -37,6 +41,8 @@ export const ENGLISH_MARKS: MarksWords = {
   bookmark: 'Bookmark',
   highlight: 'Highlight',
   note: 'Kept answer',
+  annotation: 'Annotation',
+  sketch: 'Drawing',
   marks: { one: 'mark', other: 'marks' },
   savedOn: 'Saved from Bookworm on {date}',
   page: 'Page {n}',
@@ -87,6 +93,8 @@ export function buildMarksMarkdown(
   exportedAt: number,
   locale: Locale = 'en',
   words: MarksWords = ENGLISH_MARKS,
+  /** Drawings on annotations, as image URLs, by the mark's id (lib/ink sketchDataUrl). */
+  sketches: Readonly<Record<string, string>> = {},
 ): string {
   const items = sortAnnotationsByPosition(annotations, book.format)
   const lines: string[] = [`# ${book.title}`, '']
@@ -107,7 +115,13 @@ export function buildMarksMarkdown(
   }
 
   const nameOf = (type: Annotation['type']): string =>
-    type === 'bookmark' ? words.bookmark : type === 'note' ? words.note : words.highlight
+    type === 'bookmark'
+      ? words.bookmark
+      : type === 'note'
+        ? words.note
+        : type === 'annotation'
+          ? words.annotation
+          : words.highlight
 
   for (const item of items) {
     const place = placeOf(item, book.format, locale, words)
@@ -118,6 +132,15 @@ export function buildMarksMarkdown(
     if (item.text) {
       lines.push(blockquote(item.text.trim()), '')
     }
+    // What the reader wrote goes under the book's words, as plain text — the
+    // quotation is the book, the paragraph after it is the reader.
+    const comment = cleanComment(item.comment)
+    if (comment !== null && (item.type === 'highlight' || item.type === 'annotation')) {
+      lines.push(comment, '')
+    }
+    // A drawing as an image the file carries itself: no folder of pictures to lose.
+    const sketch = sketches[item.id]
+    if (sketch) lines.push(`![${words.sketch}](${sketch})`, '')
   }
   return lines.join('\n')
 }

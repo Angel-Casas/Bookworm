@@ -38,7 +38,22 @@ describe('searchShelfMeta', () => {
     }),
     mark({ id: 'm2', bookId: 'b1', type: 'bookmark', label: 'Chapter 3 — The Spouter-Inn' }),
     mark({ id: 'm3', bookId: 'gone', type: 'highlight', label: 'x', text: 'whale' }),
+    mark({
+      id: 'm4',
+      bookId: 'b2',
+      type: 'annotation',
+      label: 'Page 9',
+      comment: 'Ask Ana about the harpoon scene.',
+    }),
   ]
+
+  it('finds what the reader wrote, under the place it was written', () => {
+    const hits = searchShelfMeta(BOOKS, marks, 'harpoon')
+    expect(hits).toHaveLength(1)
+    expect(hits[0]!.markType).toBe('annotation')
+    expect(hits[0]!.where).toBe('Page 9')
+    expect(hits[0]!.position).toBe('1')
+  })
 
   it('finds a book by its title', () => {
     const hits = searchShelfMeta(BOOKS, [], 'moby')
