@@ -13,8 +13,20 @@ import { durationWordsIn } from '@/i18n/bundles'
 import type { BookMeta } from '@/lib/types'
 import { clothCover, stampSize } from '@/lib/spine'
 
-const props = defineProps<{ book: BookMeta; view?: 'big' | 'compact' }>()
-defineEmits<{ remove: [id: string]; toggleFinished: [id: string]; shelves: [id: string] }>()
+const props = defineProps<{
+  book: BookMeta
+  view?: 'big' | 'compact'
+  /** The shelf is choosing books: a press on the cover picks it, never opens it. */
+  selecting?: boolean
+  selected?: boolean
+}>()
+const emit = defineEmits<{
+  remove: [id: string]
+  toggleFinished: [id: string]
+  shelves: [id: string]
+  /** Pick this book, or let it go — and start choosing, if the shelf was not. */
+  select: [id: string]
+}>()
 
 const statsStore = useStatsStore()
 /** Every number below is shaped for the reader's own language. */
@@ -63,54 +75,184 @@ const coverUrl = computed(() =>
   props.book.coverBlob ? URL.createObjectURL(props.book.coverBlob) : null,
 )
 
+/**
+ * A long press on a cover starts choosing books, with this one chosen — the
+ * way a phone's photo grid does. A touch has no hover to show the corner
+ * controls on, so this is how a finger reaches them. The press is held for a
+ * moment, cancelled by any real movement (that is a scroll), and the click
+ * the finger's lift sends afterwards is swallowed so it neither opens the
+ * book nor un-picks it at once.
+ */
+const LONG_PRESS_MS = 480
+const MOVE_SLOP_PX = 10
+let pressTimer: ReturnType<typeof setTimeout> | null = null
+let pressStart: { x: number; y: number } | null = null
+let swallowClick = false
+let lastPointer = 'mouse'
+
+function cancelPress(): void {
+  if (pressTimer !== null) clearTimeout(pressTimer)
+  pressTimer = null
+  pressStart = null
+}
+function onPointerDown(event: PointerEvent): void {
+  lastPointer = event.pointerType
+  swallowClick = false
+  if (event.pointerType === 'mouse' || !event.isPrimary) return
+  cancelPress()
+  pressStart = { x: event.clientX, y: event.clientY }
+  pressTimer = setTimeout(() => {
+    pressTimer = null
+    swallowClick = true
+    navigator.vibrate?.(12)
+    emit('select', props.book.id)
+  }, LONG_PRESS_MS)
+}
+function onPointerMove(event: PointerEvent): void {
+  if (!pressStart) return
+  if (Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) > MOVE_SLOP_PX) {
+    cancelPress()
+  }
+}
+function onClickCapture(event: MouseEvent): void {
+  if (!swallowClick) return
+  swallowClick = false
+  event.preventDefault()
+  event.stopPropagation()
+}
+/** A held finger opens the browser's link menu too; the shelf has its own. */
+function onContextMenu(event: MouseEvent): void {
+  if (lastPointer !== 'mouse') event.preventDefault()
+}
+
 onBeforeUnmount(() => {
+  cancelPress()
   if (coverUrl.value) URL.revokeObjectURL(coverUrl.value)
 })
 </script>
 
 <template>
-  <article class="book-card" :class="view ?? 'compact'">
-    <RouterLink
-      :to="{ name: 'reader', params: { id: book.id } }"
-      class="cover-link"
-      :title="view === 'big' ? book.title : undefined"
+  <article
+    class="book-card"
+    :class="[view ?? 'compact', { 'is-choosing': selecting, 'is-chosen': selected }]"
+    :data-book-id="book.id"
+  >
+    <div
+      class="cover-wrap"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="cancelPress"
+      @pointercancel="cancelPress"
+      @pointerleave="cancelPress"
+      @click.capture="onClickCapture"
+      @contextmenu="onContextMenu"
     >
-      <img
-        v-if="coverUrl"
-        :src="coverUrl"
-        :alt="t('card.cover', { title: book.title })"
-        class="cover"
-      />
-      <div
-        v-else
-        class="cover cover-placeholder"
-        :style="cloth"
-        data-testid="cloth-cover"
-        aria-hidden="true"
+      <RouterLink
+        :to="{ name: 'reader', params: { id: book.id } }"
+        class="cover-link"
+        :title="view === 'big' && !selecting ? book.title : undefined"
+        :tabindex="selecting ? -1 : undefined"
+        draggable="false"
       >
-        <span class="ph-frame"></span>
-        <span class="ph-title">{{ book.title }}</span>
-        <IconMedallion class="ph-knot" />
-        <span v-if="book.author" class="ph-author">{{ book.author }}</span>
-      </div>
-      <span
-        v-if="book.finishedAt != null"
-        class="seal"
-        data-testid="finished-seal"
-        :title="t('card.finished')"
+        <img
+          v-if="coverUrl"
+          :src="coverUrl"
+          :alt="t('card.cover', { title: book.title })"
+          class="cover"
+          draggable="false"
+        />
+        <div
+          v-else
+          class="cover cover-placeholder"
+          :style="cloth"
+          data-testid="cloth-cover"
+          aria-hidden="true"
+        >
+          <span class="ph-frame"></span>
+          <span class="ph-title">{{ book.title }}</span>
+          <IconMedallion class="ph-knot" />
+          <span v-if="book.author" class="ph-author">{{ book.author }}</span>
+        </div>
+        <span
+          v-if="book.finishedAt != null"
+          class="seal"
+          data-testid="finished-seal"
+          :title="t('card.finished')"
+        >
+          <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path
+              d="M2.5 6.4 5 8.8 9.6 3.4"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="sr-only">{{ t('card.finished') }}</span>
+        </span>
+      </RouterLink>
+      <!-- Choosing: a ring in the corner on hover, and the whole cover once the
+         shelf is choosing, so a press anywhere on the book picks it. -->
+      <button
+        type="button"
+        class="pick"
+        role="checkbox"
+        data-testid="card-select"
+        :aria-checked="selected === true"
+        :aria-label="t('card.select', { title: book.title })"
+        :title="selecting ? undefined : t('card.selectShort')"
+        @click="emit('select', book.id)"
       >
-        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path
-            d="M2.5 6.4 5 8.8 9.6 3.4"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-        <span class="sr-only">{{ t('card.finished') }}</span>
-      </span>
-    </RouterLink>
+        <span class="pick-mark" aria-hidden="true">
+          <svg viewBox="0 0 12 12" fill="none">
+            <path
+              d="M2.5 6.4 5 8.8 9.6 3.4"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </span>
+      </button>
+      <!-- The covers-only view has no words under the book, so what the
+           compact view writes there waits in the cover's corners instead,
+           shown when the pointer is over it: Remove at the top, Shelves and
+           Finished at the foot. -->
+      <template v-if="view === 'big' && !selecting">
+        <button
+          type="button"
+          class="corner quick-remove"
+          data-testid="card-quick-remove"
+          :aria-label="t('card.removeTitle', { title: book.title })"
+          :title="t('card.remove')"
+          @click="emit('remove', book.id)"
+        >
+          <IconClose class="corner-icon" />
+        </button>
+        <button
+          type="button"
+          class="corner quick-shelves"
+          data-testid="card-quick-shelves"
+          :aria-label="t('card.shelvesTitle', { title: book.title })"
+          :title="t('card.shelves')"
+          @click="emit('shelves', book.id)"
+        >
+          <IconShelf class="corner-icon" />
+        </button>
+        <button
+          type="button"
+          class="corner quick-finished"
+          data-testid="card-quick-finished"
+          :aria-pressed="book.finishedAt != null"
+          :aria-label="t('card.finishedTitle', { title: book.title })"
+          :title="t('card.finished')"
+          @click="emit('toggleFinished', book.id)"
+        >
+          <IconMedallion class="corner-icon" />
+        </button>
+      </template>
+    </div>
     <template v-if="view !== 'big'">
       <h3 class="title">{{ book.title }}</h3>
       <p v-if="book.author" class="author">{{ book.author }}</p>
@@ -149,12 +291,12 @@ onBeforeUnmount(() => {
       <!-- A colophon: the three things to do with a book, set under a gilt
            rule like the note at the end of one — each a small gilt mark over
            its word, nothing hidden, nothing boxed. -->
-      <div class="card-actions">
+      <div class="card-actions" :inert="selecting">
         <button
           type="button"
           class="act shelves"
           data-testid="card-shelves"
-          @click="$emit('shelves', book.id)"
+          @click="emit('shelves', book.id)"
         >
           <IconShelf class="act-icon" />
           <span class="act-word">{{ t('card.shelves') }}</span>
@@ -165,7 +307,7 @@ onBeforeUnmount(() => {
           class="act finish"
           data-testid="toggle-finished"
           :aria-pressed="book.finishedAt != null"
-          @click="$emit('toggleFinished', book.id)"
+          @click="emit('toggleFinished', book.id)"
         >
           <IconMedallion class="act-icon" />
           <!-- One word for both states: it is a toggle, and aria-pressed (and
@@ -174,7 +316,7 @@ onBeforeUnmount(() => {
           <span class="act-word">{{ t('card.finished') }}</span>
         </button>
         <span class="lozenge" aria-hidden="true"></span>
-        <button type="button" class="act remove" @click="$emit('remove', book.id)">
+        <button type="button" class="act remove" @click="emit('remove', book.id)">
           <IconClose class="act-icon" />
           <span class="act-word">{{ t('card.remove') }}</span>
         </button>
@@ -184,6 +326,160 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* ——— choosing and quick removal ——— */
+.pick,
+.corner {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.18s ease,
+    transform 0.3s var(--ease-wipe);
+}
+.pick {
+  top: clamp(0.3rem, 4cqi, 0.6rem);
+  inset-inline-start: clamp(0.3rem, 4cqi, 0.6rem);
+}
+.quick-remove {
+  top: clamp(0.3rem, 4cqi, 0.6rem);
+  inset-inline-end: clamp(0.3rem, 4cqi, 0.6rem);
+}
+.quick-shelves {
+  bottom: clamp(0.3rem, 4cqi, 0.6rem);
+  inset-inline-start: clamp(0.3rem, 4cqi, 0.6rem);
+}
+.quick-finished {
+  bottom: clamp(0.3rem, 4cqi, 0.6rem);
+  inset-inline-end: clamp(0.3rem, 4cqi, 0.6rem);
+}
+.corner {
+  width: 2rem;
+  height: 2rem;
+  background: rgba(12, 10, 6, 0.74);
+  border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent);
+  color: #e9dfc8;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+}
+.corner-icon {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+.corner:hover,
+.corner:focus-visible {
+  color: var(--gold);
+  border-color: var(--gold);
+}
+/* Finished, when it is: filled gold, as the seal it stands in for. */
+.quick-finished[aria-pressed='true'] {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: var(--gold-ink);
+}
+.quick-remove:hover,
+.quick-remove:focus-visible {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.pick-mark {
+  display: grid;
+  place-items: center;
+  width: 1.55rem;
+  height: 1.55rem;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  background: rgba(12, 10, 6, 0.55);
+  color: transparent;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+.pick-mark svg {
+  width: 62%;
+  height: 62%;
+}
+.pick:hover .pick-mark {
+  border-color: var(--gold);
+}
+.pick[aria-checked='true'] .pick-mark {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: var(--gold-ink);
+}
+.pick:focus-visible,
+.corner:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+  opacity: 1;
+}
+/* The corner controls rise with the cover when it lifts on hover. */
+@media (hover: hover) {
+  .cover-wrap:hover .pick,
+  .cover-wrap:hover .corner,
+  .cover-wrap:focus-within .pick,
+  .cover-wrap:focus-within .corner {
+    opacity: 1;
+    transform: translateY(-4px);
+  }
+  /* Remove takes the seal's corner; the gold Finished at the foot says it. */
+  .big .cover-wrap:hover .seal,
+  .big .cover-wrap:focus-within .seal {
+    opacity: 0;
+  }
+}
+/* A touch screen has no hover to show them on: a long press, or the shelf's
+   Select button, starts choosing instead. */
+@media (hover: none) {
+  .book-card:not(.is-choosing) .pick,
+  .corner {
+    display: none;
+  }
+}
+/* While choosing, the whole cover is the switch, and the ring stays in its
+   corner, filled gold once the book is picked. */
+.is-choosing .pick {
+  inset: 0;
+  width: auto;
+  height: auto;
+  border-radius: 2px;
+  place-items: start;
+  padding: clamp(0.3rem, 4cqi, 0.6rem);
+  opacity: 1;
+  transform: none;
+}
+.is-choosing .pick:focus-visible {
+  outline-offset: 3px;
+}
+.is-choosing .cover {
+  transition:
+    opacity 0.2s ease,
+    outline-color 0.2s ease;
+}
+.is-choosing:not(.is-chosen) .cover {
+  opacity: 0.62;
+}
+.is-choosing .cover-link:hover .cover {
+  transform: none;
+}
+.is-chosen .cover {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+.is-choosing .card-actions {
+  opacity: 0.35;
+  transition: opacity 0.2s ease;
+}
+
 .book-card {
   display: flex;
   flex-direction: column;
@@ -195,6 +491,13 @@ onBeforeUnmount(() => {
    * a title set in rem is either enormous in one or unreadable in the other.
    */
   container-type: inline-size;
+}
+.cover-wrap {
+  position: relative;
+  /* A held finger is a choice here, not a request for the link's menu or a
+     word to select. */
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 .cover-link {
   display: block;
@@ -300,6 +603,9 @@ onBeforeUnmount(() => {
   text-wrap: balance;
 }
 .title {
+  /* A title with no spaces — a file name, a URL — breaks where it must
+     rather than running over the next book. */
+  overflow-wrap: anywhere;
   margin: 0.55rem 0 0;
   font-family: var(--font-serif);
   font-weight: 600;
@@ -307,6 +613,7 @@ onBeforeUnmount(() => {
   line-height: 1.25;
 }
 .author {
+  overflow-wrap: anywhere;
   margin: 0;
   font-style: italic;
   font-size: 0.85rem;
@@ -351,6 +658,7 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 .seal {
+  transition: opacity 0.18s ease;
   position: absolute;
   top: clamp(0.25rem, 3cqi, 0.5rem);
   inset-inline-end: clamp(0.25rem, 3cqi, 0.5rem);

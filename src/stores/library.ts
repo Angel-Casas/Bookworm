@@ -24,17 +24,17 @@ import { formatBytes } from '@/lib/format'
 import { fingerprintFile } from '@/services/fingerprint'
 import { storageEstimate } from '@/services/storage'
 import { placeToRescue } from '@/lib/pendingPlace'
+import { putBack, takeOut, type TakenOut } from '@/lib/removal'
 import { clearPendingPlace, peekPendingPlace } from '@/services/pendingPlace'
 
 /** How long a removed book can be taken back before it is really deleted. */
 export const UNDO_WINDOW_MS = 8000
 
-/** A book taken off the shelf but not yet deleted from this device. */
+/** Books taken off the shelf but not yet deleted from this device. */
 export interface PendingRemoval {
-  book: BookMeta
-  /** Where it stood in `books`, so Undo puts it back in the same place. */
-  index: number
-  /** It takes highlights, bookmarks, notes or a conversation with it. */
+  /** Each book, and where it stood in `books`, so Undo puts it back in place. */
+  taken: TakenOut<BookMeta>[]
+  /** They take highlights, bookmarks, notes or a conversation with them. */
   carriesWork: boolean
 }
 
@@ -275,32 +275,38 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   async function removeBook(id: string): Promise<void> {
+    await removeBooks([id])
+  }
+
+  /**
+   * Several books at once, behind one Undo: choosing five and removing them
+   * is one act, and one press should take it back.
+   */
+  async function removeBooks(ids: Iterable<string>): Promise<void> {
     await commitRemoval()
-    const index = books.value.findIndex((book) => book.id === id)
-    const book = books.value[index]
-    if (!book) return
-    books.value = books.value.filter((candidate) => candidate.id !== id)
-    const [marks, conversation] = await Promise.all([
-      db.listAnnotationsForBook(id).catch(() => []),
-      db.getChatConversation(id).catch(() => undefined),
-    ])
-    pendingRemoval.value = {
-      book,
-      index,
-      carriesWork: marks.length > 0 || (conversation?.messages.length ?? 0) > 0,
-    }
+    const { kept, taken } = takeOut(books.value, ids)
+    if (taken.length === 0) return
+    books.value = kept
+    const work = await Promise.all(
+      taken.map(async ({ item }) => {
+        const [marks, conversation] = await Promise.all([
+          db.listAnnotationsForBook(item.id).catch(() => []),
+          db.getChatConversation(item.id).catch(() => undefined),
+        ])
+        return marks.length > 0 || (conversation?.messages.length ?? 0) > 0
+      }),
+    )
+    pendingRemoval.value = { taken, carriesWork: work.some(Boolean) }
     removalTimer = setTimeout(() => void commitRemoval(), UNDO_WINDOW_MS)
   }
 
-  /** Put the book back where it stood, as if it had never gone. */
+  /** Put the books back where they stood, as if they had never gone. */
   function undoRemove(): void {
     const pending = pendingRemoval.value
     if (!pending) return
     stopRemovalTimer()
     pendingRemoval.value = null
-    const next = [...books.value]
-    next.splice(Math.min(pending.index, next.length), 0, pending.book)
-    books.value = next
+    books.value = putBack(books.value, pending.taken)
   }
 
   /** Delete a pending removal from the device now. Safe to call at any time. */
@@ -309,12 +315,14 @@ export const useLibraryStore = defineStore('library', () => {
     if (!pending) return
     stopRemovalTimer()
     pendingRemoval.value = null
-    try {
-      await db.deleteBook(pending.book.id)
-      evictBookSections(pending.book.id)
-    } catch (error) {
-      // Not deleted means still on the device: it reappears on the next load.
-      console.warn('[bookworm] could not delete a removed book', error)
+    for (const { item } of pending.taken) {
+      try {
+        await db.deleteBook(item.id)
+        evictBookSections(item.id)
+      } catch (error) {
+        // Not deleted means still on the device: it reappears on the next load.
+        console.warn('[bookworm] could not delete a removed book', error)
+      }
     }
   }
 
@@ -405,6 +413,16 @@ export const useLibraryStore = defineStore('library', () => {
     await patchBook(id, { finishedAt: book.finishedAt != null ? null : Date.now() })
   }
 
+  /** Mark several books finished, or not finished, together. */
+  async function setFinished(ids: Iterable<string>, finished: boolean): Promise<void> {
+    const stamp = Date.now()
+    for (const id of ids) {
+      const book = books.value.find((candidate) => candidate.id === id)
+      if (!book || (book.finishedAt != null) === finished) continue
+      await patchBook(id, { finishedAt: finished ? stamp : null })
+    }
+  }
+
   function dismissErrors(): void {
     errors.value = []
   }
@@ -429,6 +447,8 @@ export const useLibraryStore = defineStore('library', () => {
     load,
     importFiles,
     removeBook,
+    removeBooks,
+    setFinished,
     pendingRemoval,
     undoRemove,
     commitRemoval,

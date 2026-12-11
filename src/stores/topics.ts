@@ -160,6 +160,11 @@ export const useTopicsStore = defineStore('topics', () => {
     await library.patchBook(bookId, { topics: next })
   }
 
+  /** Put several books on a shelf, or take them all off it. */
+  async function setManyOnShelf(ids: Iterable<string>, topic: string, on: boolean): Promise<void> {
+    for (const id of ids) await setOnShelf(id, topic, on)
+  }
+
   /** Shelf names the book's own file suggests, minus the ones it is on. */
   async function suggestionsFor(bookId: string): Promise<string[]> {
     const book = library.books.find((candidate) => candidate.id === bookId)
@@ -185,6 +190,7 @@ export const useTopicsStore = defineStore('topics', () => {
     removeShelf,
     moveShelf,
     setOnShelf,
+    setManyOnShelf,
     suggestionsFor,
   }
 })

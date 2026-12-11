@@ -157,3 +157,17 @@ function titleCase(text: string): string {
       (_match, space: string, letter: string) => space + letter.toLocaleUpperCase(),
     )
 }
+
+/**
+ * How much of a set of books stands on a shelf: every one, some, or none.
+ * Drives the shelf checklist for several chosen books, where "some" is the
+ * half-ticked box. An empty set is on no shelf.
+ */
+export function shelfShare(
+  books: readonly Pick<BookMeta, 'topics'>[],
+  name: string,
+): 'all' | 'some' | 'none' {
+  const on = books.filter((book) => hasTopic(book, name)).length
+  if (on === 0) return 'none'
+  return on === books.length ? 'all' : 'some'
+}

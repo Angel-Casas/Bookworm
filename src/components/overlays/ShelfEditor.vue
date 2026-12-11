@@ -7,11 +7,13 @@
  *   shelf — rename it, choose its books, move it, take it down.
  *   book  — which shelves one book stands on, with what its own file says it
  *           is about offered as one-tap shelves.
+ *   books — the same for several chosen books at once: a shelf some of them
+ *           are on shows a half-ticked box, and a tick puts every one on it.
  *
  * Every tick is saved as it is made: there is no "save" to forget.
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { hasTopic, sameTopic } from '@/lib/topics'
+import { hasTopic, sameTopic, shelfShare } from '@/lib/topics'
 import { useLibraryStore } from '@/stores/library'
 import { useTopicsStore } from '@/stores/topics'
 import { useI18n } from '@/i18n'
@@ -19,7 +21,10 @@ import OverlayShell from './OverlayShell.vue'
 import BookThumb from '@/components/shelves/BookThumb.vue'
 
 export type ShelfTarget =
-  { kind: 'new' } | { kind: 'shelf'; topic: string } | { kind: 'book'; bookId: string }
+  | { kind: 'new' }
+  | { kind: 'shelf'; topic: string }
+  | { kind: 'book'; bookId: string }
+  | { kind: 'books'; bookIds: string[] }
 
 const props = defineProps<{ target: ShelfTarget }>()
 const emit = defineEmits<{ close: [] }>()
@@ -44,6 +49,13 @@ const book = computed(() =>
       ) ?? null)
     : null,
 )
+/** The chosen books, as they stand now (a tick changes their shelves). */
+const many = computed(() => {
+  const target = current.value
+  if (target.kind !== 'books') return []
+  const wanted = new Set(target.bookIds)
+  return library.books.filter((candidate) => wanted.has(candidate.id))
+})
 const title = computed(() => {
   if (current.value.kind === 'new') return t('shelves.new')
   if (current.value.kind === 'shelf') return current.value.topic
@@ -132,6 +144,24 @@ function addToNew(name: string): Promise<void> {
     await topics.setOnShelf(id, made, true)
     draft.value = ''
     suggestions.value = suggestions.value.filter((entry) => !sameTopic(entry, made))
+  })
+}
+
+/** A tick puts every chosen book on the shelf; clearing a full tick takes them all off. */
+function toggleMany(topic: string): Promise<void> {
+  const ids = many.value.map((entry) => entry.id)
+  const on = shelfShare(many.value, topic) !== 'all'
+  return run(() => topics.setManyOnShelf(ids, topic, on))
+}
+
+/** Make a shelf (or find the one by that name) and put every chosen book on it. */
+function addManyToNew(name: string): Promise<void> {
+  const ids = many.value.map((entry) => entry.id)
+  return run(async () => {
+    const made = await topics.createShelf(name)
+    if (made === null) return
+    await topics.setManyOnShelf(ids, made, true)
+    draft.value = ''
   })
 }
 
@@ -225,6 +255,48 @@ function checked(event: Event): boolean {
             {{ confirmingRemove ? t('shelves.removeConfirm') : t('shelves.remove') }}
           </button>
         </footer>
+      </template>
+
+      <!-- Several chosen books: the shelves they stand on, together. -->
+      <template v-else-if="current.kind === 'books'">
+        <p class="book-line" data-testid="books-line">
+          <span class="thumbs">
+            <BookThumb v-for="entry in many.slice(0, 3)" :key="entry.id" :cover="entry.coverBlob" />
+          </span>
+          <span class="words">
+            <span class="name">{{ t('library.selected', { count: many.length }) }}</span>
+            <span class="sub">{{ many.map((entry) => entry.title).join(' · ') }}</span>
+          </span>
+        </p>
+        <p v-if="topics.topics.length === 0" class="quiet">{{ t('shelves.noneYet') }}</p>
+        <ul class="checklist" data-testid="books-shelves">
+          <li v-for="topic in topics.topics" :key="topic">
+            <label class="check">
+              <input
+                type="checkbox"
+                :checked="shelfShare(many, topic) === 'all'"
+                :indeterminate="shelfShare(many, topic) === 'some'"
+                :disabled="busy"
+                :data-testid="`books-shelf-${topic}`"
+                @change="toggleMany(topic)"
+              />
+              <span class="name">{{ topic }}</span>
+            </label>
+          </li>
+        </ul>
+        <form class="name-row" @submit.prevent="addManyToNew(draft)">
+          <label class="grow">
+            <span class="label">{{ t('shelves.new') }}</span>
+            <input
+              v-model="draft"
+              type="text"
+              maxlength="40"
+              data-testid="books-new-shelf"
+              :placeholder="t('shelves.newPlaceholder')"
+            />
+          </label>
+          <button type="submit" :disabled="busy || !draft.trim()">{{ t('shelves.addNew') }}</button>
+        </form>
       </template>
 
       <!-- One book: the shelves it stands on. -->
@@ -360,6 +432,18 @@ function checked(event: Event): boolean {
   font-style: italic;
   font-size: 0.82rem;
   color: var(--text-faint);
+}
+.thumbs {
+  display: flex;
+  flex: none;
+}
+.thumbs > :not(:first-child) {
+  margin-inline-start: -0.9rem;
+}
+.book-line .sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .book-line {
   display: flex;

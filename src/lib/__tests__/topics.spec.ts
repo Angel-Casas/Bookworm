@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  shelfShare,
   allTopics,
   groupByTopic,
   hasTopic,
@@ -103,5 +104,20 @@ describe('topicSuggestions', () => {
   })
   it('offers at most four', () => {
     expect(topicSuggestions(['a1a, bbb, ccc, ddd, eee, fff'])).toHaveLength(4)
+  })
+})
+
+describe('shelfShare', () => {
+  const books = [{ topics: ['History', 'Poetry'] }, { topics: ['history'] }, { topics: [] }]
+  it('is "all" when every book is on the shelf, matching names loosely', () => {
+    expect(shelfShare(books.slice(0, 2), 'History')).toBe('all')
+  })
+  it('is "some" when only part of the set is', () => {
+    expect(shelfShare(books, 'History')).toBe('some')
+    expect(shelfShare(books, 'Poetry')).toBe('some')
+  })
+  it('is "none" when no book is, or there are no books', () => {
+    expect(shelfShare(books, 'Fiction')).toBe('none')
+    expect(shelfShare([], 'History')).toBe('none')
   })
 })

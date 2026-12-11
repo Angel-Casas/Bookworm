@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatUsd } from '@/lib/cost'
 import { useLanguageStore } from '@/stores/language'
 import { isFullLibrary, LIBRARY_SORT_OPTIONS, type LibrarySort } from '@/lib/librarySort'
@@ -16,6 +16,8 @@ import { useStatsStore } from '@/stores/stats'
 import BookCard from '@/components/BookCard.vue'
 import ReadingShelf from '@/components/bookshelf/ReadingShelf.vue'
 import IconGrid from '@/components/icons/IconGrid.vue'
+import IconChoose from '@/components/icons/IconChoose.vue'
+import SelectionBar from '@/components/bookshelf/SelectionBar.vue'
 import IconRank from '@/components/icons/IconRank.vue'
 import IconPlus from '@/components/icons/IconPlus.vue'
 import IconArchive from '@/components/icons/IconArchive.vue'
@@ -143,6 +145,7 @@ function onDocumentClick(event: MouseEvent): void {
 
 function onDocumentKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
+  if (selecting.value && !sortOpen.value && !backupOpen.value && !editing.value) stopSelecting()
   sortOpen.value = false
   backupOpen.value = false
 }
@@ -237,9 +240,82 @@ async function onRemove(id: string): Promise<void> {
   await library.removeBook(id)
 }
 
-const removedLine = computed(() =>
-  library.pendingRemoval ? t('library.removed', { title: library.pendingRemoval.book.title }) : '',
+/**
+ * Choosing several books at once — to remove them in one go. Started by the
+ * header's Select button, by a cover's corner ring on hover, or by a long
+ * press on a cover on a touch screen. While it lasts, a press on a cover
+ * picks the book rather than opening it.
+ */
+const selecting = ref(false)
+const selected = ref<Set<string>>(new Set())
+function onSelect(id: string): void {
+  selecting.value = true
+  const next = new Set(selected.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selected.value = next
+}
+function toggleSelecting(): void {
+  if (selecting.value) stopSelecting()
+  else selecting.value = true
+}
+function stopSelecting(): void {
+  selecting.value = false
+  selected.value = new Set()
+}
+function selectAll(): void {
+  const all = library.books.map((book) => book.id)
+  selected.value = selected.value.size >= all.length ? new Set() : new Set(all)
+}
+/** Every chosen book is already finished: the bar's Finished shows pressed. */
+const selectedAllFinished = computed(
+  () =>
+    selected.value.size > 0 &&
+    library.books.every((book) => !selected.value.has(book.id) || book.finishedAt != null),
 )
+/** Finished for all of them — or, when all of them already are, for none. */
+async function finishSelected(): Promise<void> {
+  await library.setFinished(selected.value, !selectedAllFinished.value)
+}
+function shelveSelected(): void {
+  if (selected.value.size > 0) editing.value = { kind: 'books', bookIds: [...selected.value] }
+}
+async function removeSelected(): Promise<void> {
+  const ids = [...selected.value]
+  stopSelecting()
+  if (ids.length > 0) await library.removeBooks(ids)
+}
+// A book that leaves the shelf some other way is no longer chosen; a shelf
+// too small for the grid has nothing to choose from.
+watch(
+  () => library.books,
+  (books) => {
+    if (selected.value.size === 0) return
+    const present = new Set(books.map((book) => book.id))
+    const kept = [...selected.value].filter((id) => present.has(id))
+    if (kept.length !== selected.value.size) selected.value = new Set(kept)
+  },
+)
+watch(
+  () => full.value,
+  (isFull) => {
+    if (!isFull) stopSelecting()
+  },
+)
+
+const removedLine = computed(() => {
+  const pending = library.pendingRemoval
+  if (!pending) return ''
+  const only = pending.taken.length === 1 ? pending.taken[0] : undefined
+  return only
+    ? t('library.removed', { title: only.item.title })
+    : t('library.removedMany', { count: pending.taken.length })
+})
+const removedDetail = computed(() => {
+  const pending = library.pendingRemoval
+  if (!pending?.carriesWork) return undefined
+  return pending.taken.length === 1 ? t('library.removedWork') : t('library.removedWorkMany')
+})
 
 async function onExport(): Promise<void> {
   await backup.save(t('library.exportFailed'))
@@ -262,7 +338,7 @@ async function onConfirmRestore(): Promise<void> {
 <template>
   <section
     class="library"
-    :class="{ dropping }"
+    :class="{ dropping, selecting }"
     @dragenter="onDragEnter"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
@@ -340,6 +416,18 @@ async function onConfirmRestore(): Promise<void> {
             <IconGrid :cells="2" class="ctl-icon" :class="{ off: library.view !== 'big' }" />
             <IconGrid :cells="3" class="ctl-icon" :class="{ off: library.view !== 'compact' }" />
           </span>
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          data-testid="select-toggle"
+          :disabled="!full"
+          :aria-pressed="selecting"
+          :aria-label="t('library.select')"
+          :title="t('library.selectShort')"
+          @click="toggleSelecting"
+        >
+          <IconChoose class="ctl-icon-fixed" aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -670,6 +758,9 @@ async function onConfirmRestore(): Promise<void> {
               :key="book.id"
               :book="book"
               :view="library.view"
+              :selecting="selecting"
+              :selected="selected.has(book.id)"
+              @select="onSelect"
               @remove="onRemove"
               @toggle-finished="library.toggleFinished"
               @shelves="editing = { kind: 'book', bookId: $event }"
@@ -699,6 +790,9 @@ async function onConfirmRestore(): Promise<void> {
         :key="book.id"
         :book="book"
         :view="library.view"
+        :selecting="selecting"
+        :selected="selected.has(book.id)"
+        @select="onSelect"
         @remove="onRemove"
         @toggle-finished="library.toggleFinished"
         @shelves="editing = { kind: 'book', bookId: $event }"
@@ -717,12 +811,25 @@ async function onConfirmRestore(): Promise<void> {
       />
     </Transition>
     <Transition name="panel-rise">
+      <SelectionBar
+        v-if="selecting"
+        :count="selected.size"
+        :total="library.books.length"
+        :all-finished="selectedAllFinished"
+        @all="selectAll"
+        @shelves="shelveSelected"
+        @finished="finishSelected"
+        @remove="removeSelected"
+        @done="stopSelecting"
+      />
+    </Transition>
+    <Transition name="panel-rise">
       <UndoToast
-        v-if="library.pendingRemoval"
-        :key="library.pendingRemoval.book.id"
+        v-if="library.pendingRemoval && !selecting"
+        :key="library.pendingRemoval.taken.map((taken) => taken.item.id).join()"
         data-testid="undo-remove"
         :message="removedLine"
-        :detail="library.pendingRemoval.carriesWork ? t('library.removedWork') : undefined"
+        :detail="removedDetail"
         :action-label="t('library.undo')"
         :duration="UNDO_WINDOW_MS"
         @action="library.undoRemove()"
@@ -987,6 +1094,10 @@ async function onConfirmRestore(): Promise<void> {
   color: var(--danger);
   padding: 0.5rem 1rem;
   margin: 1rem 0;
+}
+/* Room under the last row for the bar, so no book hides behind it. */
+.library.selecting {
+  padding-bottom: 6rem;
 }
 .shelf {
   display: grid;

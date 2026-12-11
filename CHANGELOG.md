@@ -10,6 +10,8 @@ is never shown in the app.
 
 ## Unreleased
 
+- Big covers do everything the compact view does: hover a cover for Remove, Shelves and Finished. Or choose several books — with the corner ring, the Select button, or a long press on a phone — and put them on a shelf, mark them finished, or remove them in one go.
+- A long title with no spaces (a web address, a file name) no longer runs over the next book.
 - Flashcards: ask for a set of cards on a chapter or everything you have read, keep the ones you want, and review them as they come due — from the book or from the library.
 - Copy as citation: copy a passage or a highlight with its source, in Chicago, MLA, APA or BibTeX.
 - Maths in answers is drawn as maths, not as code.
